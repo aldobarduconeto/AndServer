@@ -619,7 +619,8 @@ class LanHttpServer(
                         val targetFile = resolvePath(rel)
                         if (targetFile == null || rel.isBlank() || targetFile == root) { response(output, 400, "application/json", "{\"error\":\"Caminho invalido\"}"); return }
                         if (!allowed(targetFile.name)) { response(output, 415, "application/json", "{\"error\":\"Tipo de arquivo bloqueado pela configuracao\"}"); return }
-                        if (!targetFile.parentFile.exists() && !targetFile.parentFile.mkdirs()) { response(output, 500, "application/json", "{\"error\":\"Nao foi possivel criar a pasta pai\"}"); return }
+                        val parent = targetFile.parentFile
+                        if (parent != null && !parent.exists() && !parent.mkdirs()) { response(output, 500, "application/json", "{\"error\":\"Nao foi possivel criar a pasta pai\"}"); return }
                         val existed = targetFile.exists()
                         val tempFile = File(targetFile.parentFile, ".${targetFile.name}.${UUID.randomUUID()}.upload")
                         powerManager?.onTransferStart()

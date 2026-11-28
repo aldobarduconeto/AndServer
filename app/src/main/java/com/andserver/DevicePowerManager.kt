@@ -98,7 +98,8 @@ class DevicePowerManager(private val context: Context) {
         }
     }
 
-    private synchronized fun acquireWifiLock() {
+    @Synchronized
+    private fun acquireWifiLock() {
         if (wifiLock == null && wifiManager != null) {
             try {
                 val mode = if (Build.VERSION.SDK_INT >= 29) {
@@ -114,7 +115,8 @@ class DevicePowerManager(private val context: Context) {
         }
     }
 
-    private synchronized fun releaseWifiLock() {
+    @Synchronized
+    private fun releaseWifiLock() {
         try {
             if (wifiLock?.isHeld == true) {
                 wifiLock?.release()

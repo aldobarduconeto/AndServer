@@ -160,7 +160,7 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             orientation = if (isTablet) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = if (isTablet) Gravity.CENTER_VERTICAL else Gravity.START
-            setPadding(baseHeaderPadH, baseHeaderPadTop, baseHeaderPadH, UiTheme.dp(this, 14))
+            setPadding(baseHeaderPadH, baseHeaderPadTop, baseHeaderPadH, UiTheme.dp(this@MainActivity, 14))
         }
 
         val scroll = ScrollView(this).apply {
@@ -177,7 +177,7 @@ class MainActivity : Activity() {
         val contentMaxWidth = if (isTablet) UiTheme.dp(this, 980) else ViewGroup.LayoutParams.MATCH_PARENT
         body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(baseBodyPadH, baseBodyPadV, baseBodyPadH, UiTheme.dp(this, 36))
+            setPadding(baseBodyPadH, baseBodyPadV, baseBodyPadH, UiTheme.dp(this@MainActivity, 36))
             clipToPadding = false
         }
 
