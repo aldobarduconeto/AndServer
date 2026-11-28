@@ -63,9 +63,11 @@ class LanHttpServer(
     private val appVersion: String = "1.0",
     val storageLocation: String = "internal",
     private val powerManager: DevicePowerManager? = null,
+    val speedLimitBytesPerSec: Long = 0L,
     private val onConfigure: (ServerConfig) -> Unit,
     private val onExit: () -> Unit
 ) {
+    private val speedLimiter = SpeedLimiter(speedLimitBytesPerSec)
     private val running = AtomicBoolean(false)
     private val requests = AtomicLong(0)
     private val activeClients = AtomicInteger(0)
@@ -197,11 +199,26 @@ class LanHttpServer(
 
     fun snapshot(): ServerSnapshot {
         val powerProfile = powerManager?.getPowerProfileLabel() ?: ""
+        val (ramTotal, ramAvail, ramUsed) = powerManager?.getRamStats() ?: Triple(0L, 0L, 0L)
+        val (storageTotal, storageFree) = powerManager?.getStorageStats(root) ?: Pair(0L, 0L)
+        val batteryTemp = powerManager?.batteryTempCelsius ?: 0.0f
+        val blockedCount = failedLogins.count { it.value.blockedUntil > System.currentTimeMillis() }
         return ServerSnapshot(
             running.get(), port, requests.get(), activeClients.get() + clients.queue.size, fileCount.get(),
             startedAt.get(), synchronized(events) { events.toList().reversed() }, type, bytesReceived.get(), bytesSent.get(),
-            networkScope, publicIp, storageLocation, powerProfile
+            networkScope, publicIp, storageLocation, powerProfile,
+            ramUsedBytes = ramUsed,
+            ramTotalBytes = ramTotal,
+            storageFreeBytes = storageFree,
+            storageTotalBytes = storageTotal,
+            batteryTemp = batteryTemp,
+            blockedIpsCount = blockedCount
         )
+    }
+
+    fun clearBlockedIps() {
+        failedLogins.clear()
+        log("Escudo anti-força bruta · todos os IPs foram desbloqueados")
     }
 
     private fun log(message: String) {
@@ -626,14 +643,16 @@ class LanHttpServer(
                         powerManager?.onTransferStart()
                         try {
                             tempFile.outputStream().use { out ->
-                                val buffer = ByteArray(64 * 1024)
-                                var remaining = contentLength
-                                while (remaining > 0) {
-                                    val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                                    if (read < 0) throw java.io.EOFException()
-                                    out.write(buffer, 0, read)
-                                    remaining -= read
-                                    bytesReceived.addAndGet(read.toLong())
+                                BufferPool.use { buffer ->
+                                    var remaining = contentLength
+                                    while (remaining > 0) {
+                                        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                                        if (read < 0) throw java.io.EOFException()
+                                        out.write(buffer, 0, read)
+                                        remaining -= read
+                                        bytesReceived.addAndGet(read.toLong())
+                                        speedLimiter.throttle(read)
+                                    }
                                 }
                                 out.fd.sync()
                             }
@@ -840,16 +859,16 @@ class LanHttpServer(
             if (!head && length > 0) {
                 RandomAccessFile(file, "r").use { raf ->
                     raf.seek(start)
-                    // Buffer otimizado de 128 KB para streaming e arquivos grandes
-                    val bufferSize = if (length >= 512 * 1024) 128 * 1024 else 32 * 1024
-                    val buffer = ByteArray(bufferSize)
-                    var remaining = length
-                    while (remaining > 0) {
-                        val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                        bytesSent.addAndGet(read.toLong())
-                        remaining -= read
+                    BufferPool.use { buffer ->
+                        var remaining = length
+                        while (remaining > 0) {
+                            val read = raf.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            bytesSent.addAndGet(read.toLong())
+                            remaining -= read
+                            speedLimiter.throttle(read)
+                        }
                     }
                 }
             }

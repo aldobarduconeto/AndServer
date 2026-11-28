@@ -20,7 +20,13 @@ data class ServerSnapshot(
     val networkScope: String = "local",
     val publicIp: String? = null,
     val storageLocation: String = "internal",
-    val powerProfile: String = ""
+    val powerProfile: String = "",
+    val ramUsedBytes: Long = 0L,
+    val ramTotalBytes: Long = 0L,
+    val storageFreeBytes: Long = 0L,
+    val storageTotalBytes: Long = 0L,
+    val batteryTemp: Float = 0.0f,
+    val blockedIpsCount: Int = 0
 )
 
 /**
@@ -33,7 +39,8 @@ data class ServerConfig(
     val workers: Int,
     val password: String,
     val networkScope: String = "local",
-    val storageLocation: String = "internal"
+    val storageLocation: String = "internal",
+    val speedLimitBytesPerSec: Long = 0L
 )
 
 /**

@@ -45,15 +45,29 @@ class ServerService : Service() {
     fun snapshot(): ServerSnapshot {
         val prefs = getSharedPreferences("andserver", MODE_PRIVATE)
         val loc = prefs.getString("storage_location", "internal") ?: "internal"
+        val root = getStorageRoot(loc)
+        val (ramTotal, _, ramUsed) = powerManager.getRamStats()
+        val (storageTotal, storageFree) = powerManager.getStorageStats(root)
+        val batteryTemp = powerManager.batteryTempCelsius
         return server?.snapshot() ?: ServerSnapshot(
             false, null, 0, 0,
-            getStorageRoot(loc).listFiles()?.count { it.isFile } ?: 0,
-            0, emptyList(), "web", 0, 0,
+            root.listFiles()?.count { it.isFile } ?: 0,
+            0, emptyList(), prefs.getString("type", "web") ?: "web", 0, 0,
             prefs.getString("network_scope", "local") ?: "local",
             null,
             storageLocation = loc,
-            powerProfile = powerManager.getPowerProfileLabel()
+            powerProfile = powerManager.getPowerProfileLabel(),
+            ramUsedBytes = ramUsed,
+            ramTotalBytes = ramTotal,
+            storageFreeBytes = storageFree,
+            storageTotalBytes = storageTotal,
+            batteryTemp = batteryTemp,
+            blockedIpsCount = 0
         )
+    }
+
+    fun clearBlockedIps() {
+        server?.clearBlockedIps()
     }
 
     inner class LocalBinder : Binder() {
@@ -70,15 +84,18 @@ class ServerService : Service() {
                 stopSelf()
             }
             ACTION_START -> {
-                val loc = intent.getStringExtra(EXTRA_STORAGE_LOCATION) ?: "internal"
+                val prefs = getSharedPreferences("andserver", MODE_PRIVATE)
+                val loc = intent.getStringExtra(EXTRA_STORAGE_LOCATION) ?: prefs.getString("storage_location", "internal") ?: "internal"
+                val speedLimit = intent.getLongExtra(EXTRA_SPEED_LIMIT, prefs.getLong("speed_limit", 0L))
                 launchServer(ServerConfig(
-                    intent.getIntExtra(EXTRA_PORT, DEFAULT_TLS_PORT).coerceIn(1024, 65535),
-                    intent.getStringExtra(EXTRA_TYPE) ?: "web",
-                    intent.getStringArrayListExtra(EXTRA_FILTERS)?.toSet() ?: setOf("all"),
-                    intent.getIntExtra(EXTRA_WORKERS, powerManager.cpuCores.coerceIn(2, 16)).coerceIn(2, 32),
-                    intent.getStringExtra(EXTRA_PASSWORD).orEmpty(),
-                    intent.getStringExtra(EXTRA_NETWORK_SCOPE) ?: "local",
-                    storageLocation = loc
+                    intent.getIntExtra(EXTRA_PORT, prefs.getInt("port", DEFAULT_TLS_PORT)).coerceIn(1024, 65535),
+                    intent.getStringExtra(EXTRA_TYPE) ?: prefs.getString("type", "web") ?: "web",
+                    intent.getStringArrayListExtra(EXTRA_FILTERS)?.toSet() ?: prefs.getStringSet("filters", null) ?: setOf("all"),
+                    intent.getIntExtra(EXTRA_WORKERS, prefs.getInt("workers", powerManager.cpuCores.coerceIn(2, 16))).coerceIn(2, 32),
+                    intent.getStringExtra(EXTRA_PASSWORD) ?: prefs.getString("password", "").orEmpty(),
+                    intent.getStringExtra(EXTRA_NETWORK_SCOPE) ?: prefs.getString("network_scope", "local") ?: "local",
+                    storageLocation = loc,
+                    speedLimitBytesPerSec = speedLimit
                 ))
             }
         }
@@ -111,6 +128,7 @@ class ServerService : Service() {
             .putString("password", config.password)
             .putString("network_scope", config.networkScope)
             .putString("storage_location", config.storageLocation)
+            .putLong("speed_limit", config.speedLimitBytesPerSec)
             .apply()
 
         startForeground(NOTIFICATION_ID, notification(config.port, config.networkScope, config.storageLocation))
@@ -136,6 +154,7 @@ class ServerService : Service() {
             appVersion = version,
             storageLocation = config.storageLocation,
             powerManager = powerManager,
+            speedLimitBytesPerSec = config.speedLimitBytesPerSec,
             onConfigure = { updated ->
                 mainHandler.postDelayed({
                     if (generation == ownGeneration) launchServer(updated)
@@ -217,6 +236,7 @@ class ServerService : Service() {
         const val EXTRA_PASSWORD = "password"
         const val EXTRA_NETWORK_SCOPE = "network_scope"
         const val EXTRA_STORAGE_LOCATION = "storage_location"
+        const val EXTRA_SPEED_LIMIT = "speed_limit"
         const val DEFAULT_TLS_PORT = 8443
         const val NOTIFICATION_ID = 41
     }

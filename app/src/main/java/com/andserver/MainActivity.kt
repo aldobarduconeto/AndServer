@@ -306,7 +306,7 @@ class MainActivity : Activity() {
         if (!::body.isInitialized) return
         navButtons.forEachIndexed { i, b ->
             val isSelected = i == screen
-            b.setTextColor(if (isSelected) UiTheme.bg else UiTheme.textMuted)
+            b.setTextColor(if (isSelected) Color.WHITE else UiTheme.textMuted)
             b.background = if (isSelected) {
                 UiTheme.roundedDrawable(this, UiTheme.mint, 0, 0, UiTheme.dp(this, 10).toFloat())
             } else {
@@ -353,11 +353,13 @@ class MainActivity : Activity() {
     fun startServer(showDashboard: Boolean = true) {
         val port = prefs.getInt("port", ServerService.DEFAULT_TLS_PORT)
         val storageLoc = prefs.getString("storage_location", "internal") ?: "internal"
+        val speedLimit = prefs.getLong("speed_limit", 0L)
         val intent = Intent(this, ServerService::class.java).setAction(ServerService.ACTION_START)
             .putExtra(ServerService.EXTRA_PORT, port)
             .putExtra(ServerService.EXTRA_TYPE, prefs.getString("type", "web"))
             .putExtra(ServerService.EXTRA_NETWORK_SCOPE, prefs.getString("network_scope", "local"))
             .putExtra(ServerService.EXTRA_STORAGE_LOCATION, storageLoc)
+            .putExtra(ServerService.EXTRA_SPEED_LIMIT, speedLimit)
             .putStringArrayListExtra(ServerService.EXTRA_FILTERS, ArrayList(filters))
             .putExtra(ServerService.EXTRA_WORKERS, prefs.getInt("workers", Runtime.getRuntime().availableProcessors()))
             .putExtra(ServerService.EXTRA_PASSWORD, prefs.getString("password", ""))
@@ -371,6 +373,10 @@ class MainActivity : Activity() {
 
     fun stopServer() {
         startService(Intent(this, ServerService::class.java).setAction(ServerService.ACTION_STOP))
+    }
+
+    fun clearBlockedIps() {
+        service?.clearBlockedIps()
     }
 
     private fun applyKeepScreenOn() {

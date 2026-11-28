@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.StatFs
@@ -22,9 +21,9 @@ import android.widget.Toast
 import java.io.File
 
 /**
- * Visualização e lógica da tela de Ajustes (Settings) do AndServer.
- * Otimização de armazenamento (Interno vs Cartão SD), controle térmico e energético,
- * conexões concorrentes adaptadas ao hardware, drive WebDAV e streaming M3U.
+ * Visualização e lógica da tela de Ajustes (Settings) com design Liquid Glass.
+ * Gerenciamento de armazenamento (Interno vs SD), controle de banda (Speed Limiter),
+ * inicialização no boot, concorrência, escudo anti-força bruta e perfis de rede.
  */
 class SettingsView(
     private val activity: Activity,
@@ -41,10 +40,10 @@ class SettingsView(
     ) {
         val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
 
-        container.addView(UiTheme.label(activity, "AJUSTES, HARDWARE E ARMAZENAMENTO", 11, UiTheme.mint, bold = true).apply {
+        container.addView(UiTheme.label(activity, "AJUSTES, HARDWARE E RECURSOS", 11, UiTheme.mint, bold = true).apply {
             setPadding(UiTheme.dp(activity, 2), 0, 0, UiTheme.dp(activity, 4))
         })
-        container.addView(UiTheme.label(activity, "Potencialize o uso de armazenamento e processamento do dispositivo com máxima eficiência energética.", 14, UiTheme.textMuted).apply {
+        container.addView(UiTheme.label(activity, "Configure velocidade de transferência, armazenamento, inicialização automática e concorrência com design Liquid Glass.", 13, UiTheme.textMuted).apply {
             setPadding(UiTheme.dp(activity, 2), 0, 0, UiTheme.dp(activity, 16))
         })
 
@@ -57,11 +56,14 @@ class SettingsView(
             val rightCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
             leftCol.addView(buildStoragePartitionCard())
+            leftCol.addView(buildSpeedLimitCard(), UiTheme.marginTop(activity, 12))
             leftCol.addView(buildDriveCard(onTypeChanged), UiTheme.marginTop(activity, 12))
             leftCol.addView(buildWorkerCard(), UiTheme.marginTop(activity, 12))
             leftCol.addView(buildScreenCard(), UiTheme.marginTop(activity, 12))
 
-            rightCol.addView(buildStreamingCard(onTypeChanged))
+            rightCol.addView(buildBootAutoStartCard())
+            rightCol.addView(buildSecurityShieldCard(), UiTheme.marginTop(activity, 12))
+            rightCol.addView(buildStreamingCard(onTypeChanged), UiTheme.marginTop(activity, 12))
             rightCol.addView(buildSiteManagerCard(onTypeChanged), UiTheme.marginTop(activity, 12))
             rightCol.addView(buildStorageCard(), UiTheme.marginTop(activity, 12))
 
@@ -72,6 +74,9 @@ class SettingsView(
         } else {
             val stack = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             stack.addView(buildStoragePartitionCard())
+            stack.addView(buildSpeedLimitCard(), UiTheme.marginTop(activity, 12))
+            stack.addView(buildBootAutoStartCard(), UiTheme.marginTop(activity, 12))
+            stack.addView(buildSecurityShieldCard(), UiTheme.marginTop(activity, 12))
             stack.addView(buildDriveCard(onTypeChanged), UiTheme.marginTop(activity, 12))
             stack.addView(buildStreamingCard(onTypeChanged), UiTheme.marginTop(activity, 12))
             stack.addView(buildSiteManagerCard(onTypeChanged), UiTheme.marginTop(activity, 12))
@@ -93,15 +98,15 @@ class SettingsView(
         container.addView(footer)
     }
 
-    private fun buildHardwarePowerCard(): View = UiTheme.card(activity).apply {
+    private fun buildHardwarePowerCard(): View = UiTheme.glassCard(activity, 18).apply {
         val power = DevicePowerManager(activity)
-        addView(UiTheme.label(activity, "⚡ HARDWARE & EFICIÊNCIA ENERGÉTICA", 13, UiTheme.skyBlue, bold = true))
+        addView(UiTheme.label(activity, "⚡ HARDWARE & EFICIÊNCIA ENERGÉTICA", 12, UiTheme.skyBlue, bold = true))
         val profileDesc = power.getPowerProfileLabel()
         val cores = power.cpuCores
         val memoryMb = Runtime.getRuntime().maxMemory() / (1024 * 1024)
         addView(UiTheme.label(
             activity,
-            "• Processador: $cores núcleos de CPU disponíveis para processamento\n• Memória Heap: Até ${memoryMb} MB com buffers zero-copy de 128 KB\n• Energia & Bateria: $profileDesc\n• Compressão GZIP: Ativa (reduz tráfego Wi-Fi em até 80%)\n• Otimização Doze: Wi-Fi lock ativado sob demanda, liberando repouso quando ocioso",
+            "• Processador: $cores núcleos de CPU disponíveis para processamento\n• Memória Heap: Até ${memoryMb} MB com buffers reutilizáveis de 64 KB (BufferPool)\n• Energia & Bateria: $profileDesc\n• Compressão GZIP: Ativa (reduz tráfego Wi-Fi em até 80%)\n• Otimização Doze: Wi-Fi lock ativado sob demanda, liberando repouso quando ocioso",
             12, UiTheme.textMuted
         ).apply {
             setPadding(0, UiTheme.dp(activity, 6), 0, UiTheme.dp(activity, 4))
@@ -109,12 +114,92 @@ class SettingsView(
         })
     }
 
-    private fun buildStoragePartitionCard(): View = UiTheme.card(activity).apply {
+    /**
+     * NOVO: Controle de Limite de Banda / Velocidade (Speed Limiter).
+     */
+    private fun buildSpeedLimitCard(): View = UiTheme.glassCard(activity, 18).apply {
+        val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
+        addView(UiTheme.label(activity, "🚀 LIMITE DE VELOCIDADE & BANDA (THROTTLING)", 12, UiTheme.mint, bold = true))
+        addView(UiTheme.label(activity, "Evite sobrecarregar o Wi-Fi residencial limitando a taxa máxima de download e upload.", 12, UiTheme.textMuted).apply {
+            setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 10))
+        })
+
+        val limits = listOf(
+            0L to "Ilimitado (Velocidade Máxima)",
+            2L * 1024 * 1024 to "2 MB/s (Econômico)",
+            5L * 1024 * 1024 to "5 MB/s (Recomendado p/ Mídia)",
+            10L * 1024 * 1024 to "10 MB/s (Streaming HD)",
+            25L * 1024 * 1024 to "25 MB/s (Alta Performance)"
+        )
+        val spinner = Spinner(activity).apply {
+            background = UiTheme.roundedDrawable(activity, UiTheme.glassInnerBg, UiTheme.glassInnerBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
+            setPadding(UiTheme.dp(activity, 10), UiTheme.dp(activity, 8), UiTheme.dp(activity, 10), UiTheme.dp(activity, 8))
+        }
+        spinner.adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_dropdown_item, limits.map { it.second })
+
+        val currentLimit = prefs.getLong("speed_limit", 0L)
+        val selectedIdx = limits.indexOfFirst { it.first == currentLimit }.coerceAtLeast(0)
+        spinner.setSelection(selectedIdx)
+
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val newLimit = limits[position].first
+                if (prefs.getLong("speed_limit", 0L) != newLimit) {
+                    prefs.edit().putLong("speed_limit", newLimit).apply()
+                    Toast.makeText(activity, "Limite de velocidade atualizado: ${limits[position].second}", Toast.LENGTH_SHORT).show()
+                    onRestartServer(false)
+                }
+            }
+        }
+        addView(spinner)
+    }
+
+    /**
+     * NOVO: Inicialização Automática no Boot do Aparelho.
+     */
+    private fun buildBootAutoStartCard(): View = UiTheme.glassCard(activity, 18).apply {
+        val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
+        addView(UiTheme.label(activity, "⚡ INICIALIZAÇÃO COM O APARELHO (BOOT)", 12, UiTheme.skyBlue, bold = true))
+        addView(UiTheme.label(activity, "Inicia o serviço do servidor automaticamente sempre que o celular ou tablet for reiniciado.", 12, UiTheme.textMuted).apply {
+            setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 8))
+        })
+        val switch = Switch(activity).apply {
+            text = "Auto-iniciar ao ligar o celular"
+            setTextColor(UiTheme.textPrimary)
+            isChecked = prefs.getBoolean("autostart_on_boot", false)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("autostart_on_boot", checked).apply()
+                Toast.makeText(activity, if (checked) "Auto-inicialização no boot ativada!" else "Auto-inicialização no boot desativada.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        addView(switch)
+    }
+
+    /**
+     * NOVO: Escudo Anti-Força Bruta e Desbloqueio de IPs.
+     */
+    private fun buildSecurityShieldCard(): View = UiTheme.glassCard(activity, 18).apply {
+        addView(UiTheme.label(activity, "🛡️ ESCUDO ANTI-FORÇA BRUTA (BRUTE-FORCE SHIELD)", 12, UiTheme.violet, bold = true))
+        addView(UiTheme.label(activity, "Protege seu servidor contra ataques de dicionário e acessos não autorizados. Bloqueia automaticamente IPs após tentativas falhas consecutivas.", 12, UiTheme.textMuted).apply {
+            setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 10))
+        })
+
+        val unbanBtn = UiTheme.glassButton(activity, "DESBLOQUEAR TODOS OS IPS BANIDOS", isPrimary = false) {
+            val mainAct = activity as? MainActivity
+            mainAct?.clearBlockedIps()
+            Toast.makeText(activity, "Lista de IPs bloqueados foi zerada com sucesso!", Toast.LENGTH_SHORT).show()
+            onRefreshScreen()
+        }
+        addView(unbanBtn)
+    }
+
+    private fun buildStoragePartitionCard(): View = UiTheme.glassCard(activity, 18).apply {
         val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
         val currentLoc = prefs.getString("storage_location", "internal") ?: "internal"
 
-        addView(UiTheme.label(activity, "💽 CAPACIDADE & LOCAL DE ARMAZENAMENTO", 13, UiTheme.mint, bold = true))
-        addView(UiTheme.label(activity, "Aproveite a capacidade total de armazenamento do aparelho. Alterne entre o armazenamento interno privado e o armazenamento compartilhado/Cartão SD externo.", 12, UiTheme.textMuted).apply {
+        addView(UiTheme.label(activity, "💽 CAPACIDADE & LOCAL DE ARMAZENAMENTO", 12, UiTheme.mint, bold = true))
+        addView(UiTheme.label(activity, "Alterne entre armazenamento interno privado e armazenamento compartilhado/Cartão SD externo.", 12, UiTheme.textMuted).apply {
             setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 10))
         })
 
@@ -128,31 +213,27 @@ class SettingsView(
         val externalTotal = externalStat?.totalBytes ?: 0L
 
         val internalRadio = RadioButton(activity).apply {
-            text = "💾 Armazenamento Interno Seguro\nLivre: ${FormatUtils.formatBytes(internalFree)} / Total: ${FormatUtils.formatBytes(internalTotal)}"
-            textSize = 13f
+            text = "Armazenamento Interno (${FormatUtils.formatBytes(internalFree)} livres de ${FormatUtils.formatBytes(internalTotal)})"
             setTextColor(UiTheme.textPrimary)
             isChecked = currentLoc == "internal"
-            buttonTintList = ColorStateList.valueOf(UiTheme.mint)
-            background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, if (currentLoc == "internal") UiTheme.mint else UiTheme.panelBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
-            setPadding(UiTheme.dp(activity, 8), UiTheme.dp(activity, 8), UiTheme.dp(activity, 8), UiTheme.dp(activity, 8))
+            background = UiTheme.roundedDrawable(activity, UiTheme.glassInnerBg, if (isChecked) UiTheme.mint else UiTheme.glassInnerBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
+            setPadding(UiTheme.dp(activity, 12), UiTheme.dp(activity, 10), UiTheme.dp(activity, 12), UiTheme.dp(activity, 10))
         }
 
         val externalRadio = RadioButton(activity).apply {
-            text = "💽 Armazenamento Externo / Cartão SD (Maior Espaço)\nLivre: ${FormatUtils.formatBytes(externalFree)} / Total: ${FormatUtils.formatBytes(externalTotal)}"
-            textSize = 13f
+            text = "Cartão SD / Armazenamento Externo (${FormatUtils.formatBytes(externalFree)} livres de ${FormatUtils.formatBytes(externalTotal)})"
             setTextColor(UiTheme.textPrimary)
             isChecked = currentLoc == "external"
-            buttonTintList = ColorStateList.valueOf(UiTheme.skyBlue)
-            background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, if (currentLoc == "external") UiTheme.skyBlue else UiTheme.panelBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
-            setPadding(UiTheme.dp(activity, 8), UiTheme.dp(activity, 8), UiTheme.dp(activity, 8), UiTheme.dp(activity, 8))
+            background = UiTheme.roundedDrawable(activity, UiTheme.glassInnerBg, if (isChecked) UiTheme.skyBlue else UiTheme.glassInnerBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
+            setPadding(UiTheme.dp(activity, 12), UiTheme.dp(activity, 10), UiTheme.dp(activity, 12), UiTheme.dp(activity, 10))
         }
 
         internalRadio.setOnClickListener {
             prefs.edit().putString("storage_location", "internal").apply()
             internalRadio.isChecked = true
             externalRadio.isChecked = false
-            internalRadio.background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, UiTheme.mint, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
-            externalRadio.background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, UiTheme.panelBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
+            internalRadio.background = UiTheme.roundedDrawable(activity, UiTheme.glassInnerBg, UiTheme.mint, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
+            externalRadio.background = UiTheme.roundedDrawable(activity, UiTheme.glassInnerBg, UiTheme.glassInnerBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
             Toast.makeText(activity, "Armazenamento Interno ativado!", Toast.LENGTH_SHORT).show()
             onRestartServer(false)
         }
@@ -161,8 +242,8 @@ class SettingsView(
             prefs.edit().putString("storage_location", "external").apply()
             externalRadio.isChecked = true
             internalRadio.isChecked = false
-            externalRadio.background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, UiTheme.skyBlue, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
-            internalRadio.background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, UiTheme.panelBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
+            externalRadio.background = UiTheme.roundedDrawable(activity, UiTheme.glassInnerBg, UiTheme.skyBlue, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
+            internalRadio.background = UiTheme.roundedDrawable(activity, UiTheme.glassInnerBg, UiTheme.glassInnerBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
             Toast.makeText(activity, "Armazenamento Externo / SD ativado!", Toast.LENGTH_SHORT).show()
             onRestartServer(false)
         }
@@ -171,15 +252,15 @@ class SettingsView(
         addView(externalRadio, UiTheme.marginTop(activity, 8))
     }
 
-    private fun buildWorkerCard(): View = UiTheme.card(activity).apply {
+    private fun buildWorkerCard(): View = UiTheme.glassCard(activity, 18).apply {
         val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
         val power = DevicePowerManager(activity)
-        addView(UiTheme.label(activity, "CONEXÕES SIMULTÂNEAS (WORKERS)", 13, UiTheme.textPrimary, bold = true))
-        addView(UiTheme.label(activity, "Gerencia a concorrência de CPU. Em modo carregador, até 32 conexões são processadas em paralelo sem travar.", 12, UiTheme.textMuted).apply {
+        addView(UiTheme.label(activity, "CONEXÕES SIMULTÂNEAS (WORKERS)", 12, UiTheme.textPrimary, bold = true))
+        addView(UiTheme.label(activity, "Gerencia a concorrência de CPU adaptada ao hardware.", 12, UiTheme.textMuted).apply {
             setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 10))
         })
         val spinner = Spinner(activity).apply {
-            background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, UiTheme.panelBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 8).toFloat())
+            background = UiTheme.roundedDrawable(activity, UiTheme.glassInnerBg, UiTheme.glassInnerBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
             setPadding(UiTheme.dp(activity, 10), UiTheme.dp(activity, 8), UiTheme.dp(activity, 10), UiTheme.dp(activity, 8))
         }
         val options = listOf(power.cpuCores, 2, 4, 8, 12, 16, 24, 32).distinct().sorted()
@@ -198,9 +279,9 @@ class SettingsView(
         addView(spinner)
     }
 
-    private fun buildScreenCard(): View = UiTheme.card(activity).apply {
+    private fun buildScreenCard(): View = UiTheme.glassCard(activity, 18).apply {
         val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
-        addView(UiTheme.label(activity, "MANTER TELA LIGADA", 13, UiTheme.textPrimary, bold = true))
+        addView(UiTheme.label(activity, "MANTER TELA LIGADA", 12, UiTheme.textPrimary, bold = true))
         addView(UiTheme.label(activity, "Impede que o Android suspenda a rede Wi-Fi durante transferências longas ou apresentações.", 12, UiTheme.textMuted).apply {
             setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 8))
         })
@@ -220,7 +301,7 @@ class SettingsView(
         addView(switch)
     }
 
-    private fun buildSiteManagerCard(onTypeChanged: (String) -> Unit): View = UiTheme.card(activity).apply {
+    private fun buildSiteManagerCard(onTypeChanged: (String) -> Unit): View = UiTheme.glassCard(activity, 18).apply {
         val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
         val loc = prefs.getString("storage_location", "internal") ?: "internal"
         val baseDir = if (loc == "external") (activity.getExternalFilesDir(null) ?: activity.filesDir) else activity.filesDir
@@ -228,163 +309,114 @@ class SettingsView(
         val wwwDir = File(hostedDir, "www")
         val fileCount = if (wwwDir.exists()) wwwDir.walkTopDown().count { it.isFile } else 0
 
-        addView(UiTheme.label(activity, "🌐 SITE WEB HOSPEDADO (PASTA WWW)", 13, UiTheme.mint, bold = true))
-        addView(UiTheme.label(activity, "Hospede um site estático ou Single Page Application completo no dispositivo. Os arquivos ficam em /hosted/www e são servidos diretamente na raiz / no perfil 'Site Web Hospedado'.\nAtualmente $fileCount arquivo(s) presentes no site.", 12, UiTheme.textMuted).apply {
+        addView(UiTheme.label(activity, "🌐 SITE WEB HOSPEDADO (PASTA WWW)", 12, UiTheme.mint, bold = true))
+        addView(UiTheme.label(activity, "Hospede um site estático ou Single Page Application completo no dispositivo (/hosted/www). Atualmente $fileCount arquivo(s) presentes no site.", 12, UiTheme.textMuted).apply {
             setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 12))
             setLineSpacing(UiTheme.dp(activity, 3).toFloat(), 1f)
         })
 
         val btnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
 
-        val resetSiteBtn = Button(activity).apply {
-            text = "RESTAURAR SITE PADRÃO"
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiTheme.bg)
-            background = UiTheme.roundedDrawable(activity, UiTheme.mint, 0, 0, UiTheme.dp(activity, 8).toFloat())
-            setOnClickListener {
-                SiteTemplateManager.createDefaultSiteFiles(hostedDir, overwrite = true)
-                Toast.makeText(activity, "Site padrão restaurado em /hosted/www com sucesso!", Toast.LENGTH_SHORT).show()
-                onRefreshScreen()
-            }
+        val resetSiteBtn = UiTheme.glassButton(activity, "RESTAURAR SITE", isPrimary = false) {
+            SiteTemplateManager.createDefaultSiteFiles(hostedDir, overwrite = true)
+            Toast.makeText(activity, "Site padrão restaurado em /hosted/www com sucesso!", Toast.LENGTH_SHORT).show()
+            onRefreshScreen()
         }
-        btnRow.addView(resetSiteBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 40), 1f))
+        btnRow.addView(resetSiteBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 42), 1f))
 
-        val useProfileBtn = Button(activity).apply {
-            text = "ATIVAR PERFIL SITE"
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiTheme.textPrimary)
-            background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, UiTheme.panelBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 8).toFloat())
-            setOnClickListener {
-                prefs.edit().putString("type", "site").apply()
-                onTypeChanged("site")
-                Toast.makeText(activity, "Perfil 'Site Web Hospedado' ativado!", Toast.LENGTH_SHORT).show()
-                onRestartServer(true)
-            }
+        val useProfileBtn = UiTheme.glassButton(activity, "ATIVAR SITE", isPrimary = false) {
+            prefs.edit().putString("type", "site").apply()
+            onTypeChanged("site")
+            Toast.makeText(activity, "Perfil 'Site Web Hospedado' ativado!", Toast.LENGTH_SHORT).show()
+            onRestartServer(true)
         }
-        btnRow.addView(useProfileBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 40), 1f).apply {
+        btnRow.addView(useProfileBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 42), 1f).apply {
             leftMargin = UiTheme.dp(activity, 8)
         })
 
         addView(btnRow)
     }
 
-    private fun buildDriveCard(onTypeChanged: (String) -> Unit): View = UiTheme.card(activity).apply {
+    private fun buildDriveCard(onTypeChanged: (String) -> Unit): View = UiTheme.glassCard(activity, 18).apply {
         val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
-        addView(UiTheme.label(activity, "💾 DRIVE NA REDE LOCAL (WEBDAV & NUVEM)", 13, UiTheme.mint, bold = true))
-        addView(UiTheme.label(activity, "Mapeie este dispositivo como uma unidade de disco (Ex: Z:\\) no Windows Explorer, Mac Finder ou Linux. Permite salvar, editar e gerenciar arquivos pela rede sem cabos.", 12, UiTheme.textMuted).apply {
+        addView(UiTheme.label(activity, "💾 DRIVE NA REDE LOCAL (WEBDAV & NUVEM)", 12, UiTheme.mint, bold = true))
+        addView(UiTheme.label(activity, "Mapeie este dispositivo como unidade de disco (Ex: Z:\\) no Windows Explorer ou Mac Finder sem cabos.", 12, UiTheme.textMuted).apply {
             setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 12))
             setLineSpacing(UiTheme.dp(activity, 3).toFloat(), 1f)
         })
 
         val btnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
 
-        val copyWebdavBtn = Button(activity).apply {
-            text = "COPIAR URL WEBDAV"
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiTheme.bg)
-            background = UiTheme.roundedDrawable(activity, UiTheme.mint, 0, 0, UiTheme.dp(activity, 8).toFloat())
-            setOnClickListener {
-                val lan = FormatUtils.getLanAddress()
-                val port = prefs.getInt("port", ServerService.DEFAULT_TLS_PORT)
-                val url = "https://$lan:$port/webdav"
-                val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("URL WebDAV", url))
-                Toast.makeText(activity, "URL WebDAV copiada:\n$url\nMapeie como unidade de rede no Windows!", Toast.LENGTH_LONG).show()
-            }
+        val copyWebdavBtn = UiTheme.glassButton(activity, "COPIAR URL WEBDAV", isPrimary = false) {
+            val lan = FormatUtils.getLanAddress()
+            val port = prefs.getInt("port", ServerService.DEFAULT_TLS_PORT)
+            val url = "https://$lan:$port"
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("URL WebDAV", url))
+            Toast.makeText(activity, "URL WebDAV copiada:\n$url", Toast.LENGTH_LONG).show()
         }
-        btnRow.addView(copyWebdavBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 40), 1f))
+        btnRow.addView(copyWebdavBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 42), 1f))
 
-        val useDriveBtn = Button(activity).apply {
-            text = "ATIVAR PERFIL DRIVE"
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiTheme.textPrimary)
-            background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, UiTheme.panelBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 8).toFloat())
-            setOnClickListener {
-                prefs.edit().putString("type", "drive").apply()
-                onTypeChanged("drive")
-                Toast.makeText(activity, "Perfil 'Drive na Rede Local' ativado!", Toast.LENGTH_SHORT).show()
-                onRestartServer(true)
-            }
+        val useDriveBtn = UiTheme.glassButton(activity, "ATIVAR DRIVE", isPrimary = false) {
+            prefs.edit().putString("type", "drive").apply()
+            onTypeChanged("drive")
+            Toast.makeText(activity, "Perfil 'Drive na Rede Local' ativado!", Toast.LENGTH_SHORT).show()
+            onRestartServer(true)
         }
-        btnRow.addView(useDriveBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 40), 1f).apply {
+        btnRow.addView(useDriveBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 42), 1f).apply {
             leftMargin = UiTheme.dp(activity, 8)
         })
 
         addView(btnRow)
     }
 
-    private fun buildStreamingCard(onTypeChanged: (String) -> Unit): View = UiTheme.card(activity).apply {
+    private fun buildStreamingCard(onTypeChanged: (String) -> Unit): View = UiTheme.glassCard(activity, 18).apply {
         val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
-        addView(UiTheme.label(activity, "🎬 STREAMING DE MÍDIA & SMART TV (M3U)", 13, UiTheme.skyBlue, bold = true))
-        addView(UiTheme.label(activity, "Transmita vídeos e músicas armazenados no celular para Smart TVs, VLC, Kodi e reprodutores de mídia na rede Wi-Fi via playlist M3U dinâmica ou player web.", 12, UiTheme.textMuted).apply {
+        addView(UiTheme.label(activity, "🎬 STREAMING DE MÍDIA & SMART TV (M3U)", 12, UiTheme.skyBlue, bold = true))
+        addView(UiTheme.label(activity, "Transmita vídeos e músicas armazenados no celular para Smart TVs, VLC e Kodi via playlist M3U dinâmica.", 12, UiTheme.textMuted).apply {
             setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 12))
             setLineSpacing(UiTheme.dp(activity, 3).toFloat(), 1f)
         })
 
         val btnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
 
-        val copyM3uBtn = Button(activity).apply {
-            text = "COPIAR PLAYLIST M3U"
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiTheme.bg)
-            background = UiTheme.roundedDrawable(activity, UiTheme.skyBlue, 0, 0, UiTheme.dp(activity, 8).toFloat())
-            setOnClickListener {
-                val lan = FormatUtils.getLanAddress()
-                val port = prefs.getInt("port", ServerService.DEFAULT_TLS_PORT)
-                val url = "https://$lan:$port/stream/playlist.m3u"
-                val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("URL Playlist M3U", url))
-                Toast.makeText(activity, "URL M3U copiada:\n$url\nAbra no VLC ou Smart TV!", Toast.LENGTH_LONG).show()
-            }
+        val copyM3uBtn = UiTheme.glassButton(activity, "COPIAR M3U", isPrimary = false) {
+            val lan = FormatUtils.getLanAddress()
+            val port = prefs.getInt("port", ServerService.DEFAULT_TLS_PORT)
+            val url = "https://$lan:$port/stream/playlist.m3u"
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("URL Playlist M3U", url))
+            Toast.makeText(activity, "URL M3U copiada:\n$url\nAbra no VLC ou Smart TV!", Toast.LENGTH_LONG).show()
         }
-        btnRow.addView(copyM3uBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 40), 1f))
+        btnRow.addView(copyM3uBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 42), 1f))
 
-        val useStreamBtn = Button(activity).apply {
-            text = "ATIVAR STREAMING"
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(UiTheme.textPrimary)
-            background = UiTheme.roundedDrawable(activity, UiTheme.panelAlt, UiTheme.panelBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 8).toFloat())
-            setOnClickListener {
-                prefs.edit().putString("type", "streaming").apply()
-                onTypeChanged("streaming")
-                Toast.makeText(activity, "Perfil 'Streaming de Mídia' ativado!", Toast.LENGTH_SHORT).show()
-                onRestartServer(true)
-            }
+        val useStreamBtn = UiTheme.glassButton(activity, "ATIVAR STREAMING", isPrimary = false) {
+            prefs.edit().putString("type", "streaming").apply()
+            onTypeChanged("streaming")
+            Toast.makeText(activity, "Perfil 'Streaming de Mídia' ativado!", Toast.LENGTH_SHORT).show()
+            onRestartServer(true)
         }
-        btnRow.addView(useStreamBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 40), 1f).apply {
+        btnRow.addView(useStreamBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 42), 1f).apply {
             leftMargin = UiTheme.dp(activity, 8)
         })
 
         addView(btnRow)
     }
 
-    private fun buildStorageCard(): View = UiTheme.card(activity).apply {
+    private fun buildStorageCard(): View = UiTheme.glassCard(activity, 18).apply {
         val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
         val loc = prefs.getString("storage_location", "internal") ?: "internal"
         val baseDir = if (loc == "external") (activity.getExternalFilesDir(null) ?: activity.filesDir) else activity.filesDir
         val hostedDir = File(baseDir, "hosted")
 
-        addView(UiTheme.label(activity, "ARMAZENAMENTO DE ARQUIVOS", 13, UiTheme.textPrimary, bold = true))
-        addView(UiTheme.label(activity, "Os arquivos enviados pela interface web ficam guardados no espaço selecionado (${if (loc == "external") "Cartão SD / Externo" else "Interno Privado"}).", 12, UiTheme.textMuted).apply {
+        addView(UiTheme.label(activity, "ARMAZENAMENTO DE ARQUIVOS", 12, UiTheme.textPrimary, bold = true))
+        addView(UiTheme.label(activity, "Os arquivos enviados ficam guardados em ${if (loc == "external") "Cartão SD / Externo" else "Interno Privado"}.", 12, UiTheme.textMuted).apply {
             setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 12))
         })
-        val clearBtn = Button(activity).apply {
-            text = "LIMPAR ARQUIVOS HOSPEDADOS"
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = UiTheme.roundedDrawable(activity, Color.rgb(127, 29, 29), 0, 0, UiTheme.dp(activity, 8).toFloat())
-            setOnClickListener {
-                val count = hostedDir.listFiles()?.count { it.walkTopDown().count { child -> child.isFile } > 0 && it.deleteRecursively() } ?: 0
-                Toast.makeText(activity, "$count item(ns) removido(s)", Toast.LENGTH_SHORT).show()
-                onRefreshScreen()
-            }
+        val clearBtn = UiTheme.glassButton(activity, "LIMPAR ARQUIVOS HOSPEDADOS", isPrimary = false) {
+            val count = hostedDir.listFiles()?.count { it.walkTopDown().count { child -> child.isFile } > 0 && it.deleteRecursively() } ?: 0
+            Toast.makeText(activity, "$count item(ns) removido(s)", Toast.LENGTH_SHORT).show()
+            onRefreshScreen()
         }
         addView(clearBtn)
     }
