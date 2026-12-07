@@ -26,10 +26,10 @@ object MediaStreamHandler {
         hostHeader: String?,
         localAddress: String,
         port: Int,
-        allowed: (String) -> Boolean
+        allowed: (String) -> Boolean,
+        scheme: String = "https"
     ): ByteArray {
         val host = hostHeader ?: "$localAddress:$port"
-        val scheme = "https"
         val files = root.walkTopDown()
             .filter { it.isFile && it.extension.lowercase() in MEDIA_EXTENSIONS && allowed(it.name) }
             .toList()

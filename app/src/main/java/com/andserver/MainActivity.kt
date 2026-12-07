@@ -1,7 +1,6 @@
 package com.andserver
 
 import android.app.Activity
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -29,23 +28,24 @@ import android.widget.Toast
 import java.io.File
 
 /**
- * Atividade principal e Shell visual do AndServer.
- * Responsável pela coordenação de janelas edge-to-edge, navegação em abas responsivas
- * (layout para telefones e tablets), vinculação com ServerService e despacho das telas.
+ * Atividade principal e Shell Multi-Servidor do AndServer.
+ * Coordena janelas edge-to-edge, navegação responsiva entre abas (Visão geral, Servidores, Atualizar, Ajustes),
+ * comunicação com ServerService multi-instância e orquestração simultânea de servidores.
  */
 class MainActivity : Activity() {
 
     private val prefs by lazy { getSharedPreferences("andserver", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
+    private val localPower by lazy { DevicePowerManager(this) }
+
     private lateinit var body: LinearLayout
     private lateinit var navButtons: List<Button>
     private var screen = 0
     private var service: ServerService? = null
     private var bound = false
 
-    private var selectedType = "web"
-    private var selectedScope = "local"
-    private val filters = linkedSetOf<String>()
+    private var selectedServerId: String = "srv_default"
+    private var editingDraft: ServerConfig? = null
 
     private lateinit var dashboardView: DashboardView
     private lateinit var setupView: SetupView
@@ -57,6 +57,7 @@ class MainActivity : Activity() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    @Suppress("DEPRECATION")
                     val confirmation = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                     if (confirmation != null) startActivity(confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
@@ -85,7 +86,7 @@ class MainActivity : Activity() {
     private val ticker = object : Runnable {
         override fun run() {
             if (screen == 0) {
-                dashboardView.update(service?.snapshot(), selectedScope, selectedType, isTablet)
+                dashboardView.update(currentClusterSnapshot(), selectedServerId, isTablet)
             }
             handler.postDelayed(this, 1000)
         }
@@ -94,23 +95,39 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        selectedType = prefs.getString("type", "web") ?: "web"
-        selectedScope = prefs.getString("network_scope", "local") ?: "local"
-        val savedFilters = prefs.getStringSet("filters", null)
-        filters.clear()
-        if (savedFilters.isNullOrEmpty()) filters.add("all") else filters.addAll(savedFilters)
+        // Garante inicialização/migração do repositório multi-servidor
+        ServerRepository.loadAll(this)
+        selectedServerId = ServerRepository.getSelectedId(this)
 
-        // Inicialização dos módulos de telas
         dashboardView = DashboardView(this)
-        setupView = SetupView(this) {
-            if (service?.snapshot()?.running == true) startServer()
-            screen = 0
-            renderScreen()
-        }
+        setupView = SetupView(
+            activity = this,
+            onSaved = { savedCfg, shouldStart ->
+                editingDraft = null
+                selectedServerId = savedCfg.id
+                ServerRepository.setSelectedId(this, savedCfg.id)
+                if (shouldStart || service?.isRunning(savedCfg.id) == true) {
+                    startServerInstance(savedCfg.id, showDashboard = true)
+                } else {
+                    screen = 0
+                    renderScreen()
+                }
+            },
+            onDeleted = { deletedId ->
+                stopServerInstance(deletedId)
+                if (ServerRepository.delete(this, deletedId)) {
+                    editingDraft = null
+                    selectedServerId = ServerRepository.getSelectedId(this)
+                    Toast.makeText(this, "Servidor removido.", Toast.LENGTH_SHORT).show()
+                    renderScreen()
+                }
+            }
+        )
         settingsView = SettingsView(
-            this,
-            onRestartServer = { showDashboard -> startServer(showDashboard) },
-            onRefreshScreen = { renderScreen() }
+            activity = this,
+            onRestartActiveServers = { restartAllRunningServers() },
+            onRefreshScreen = { renderScreen() },
+            onQuickProvisionType = { typeId -> quickProvisionServer(typeId) }
         )
         updatesView = UpdatesView(this) { filter -> registerInstallReceiver(filter) }
 
@@ -145,6 +162,70 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun currentClusterSnapshot(): ClusterSnapshot {
+        service?.clusterSnapshot()?.let { return it }
+
+        val configs = ServerRepository.loadAll(this)
+        val (ramTotal, _, ramUsed) = localPower.getRamStats()
+        val loc = prefs.getString("storage_location", "internal") ?: "internal"
+        val baseDir = if (loc == "external") (getExternalFilesDir(null) ?: filesDir) else filesDir
+        val rootDir = File(baseDir, "hosted").apply { mkdirs() }
+        val (storageTotal, storageFree) = localPower.getStorageStats(rootDir)
+        val powerLabel = localPower.getPowerProfileLabel()
+        val temp = localPower.batteryTempCelsius
+
+        val instances = configs.map { cfg ->
+            val scheme = when {
+                cfg.type == "ftp" -> "ftp"
+                cfg.useTls -> "https"
+                else -> "http"
+            }
+            ServerSnapshot(
+                running = false,
+                port = cfg.port,
+                requests = 0L,
+                clients = 0,
+                files = 0,
+                startedAt = 0L,
+                recentEvents = emptyList(),
+                type = cfg.type,
+                bytesReceived = 0L,
+                bytesSent = 0L,
+                networkScope = cfg.networkScope,
+                publicIp = null,
+                storageLocation = cfg.storageLocation,
+                powerProfile = powerLabel,
+                ramUsedBytes = ramUsed,
+                ramTotalBytes = ramTotal,
+                storageFreeBytes = storageFree,
+                storageTotalBytes = storageTotal,
+                batteryTemp = temp,
+                blockedIpsCount = 0,
+                id = cfg.id,
+                name = cfg.name,
+                scheme = scheme,
+                subFolder = cfg.subFolder
+            )
+        }
+
+        return ClusterSnapshot(
+            instances = instances,
+            activeCount = 0,
+            totalCount = instances.size,
+            totalRequests = 0L,
+            totalClients = 0,
+            totalBytesReceived = 0L,
+            totalBytesSent = 0L,
+            totalBlockedIps = 0,
+            powerProfile = powerLabel,
+            ramUsedBytes = ramUsed,
+            ramTotalBytes = ramTotal,
+            storageFreeBytes = storageFree,
+            storageTotalBytes = storageTotal,
+            batteryTemp = temp
+        )
+    }
+
     private fun buildShell() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -174,7 +255,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
-        val contentMaxWidth = if (isTablet) UiTheme.dp(this, 980) else ViewGroup.LayoutParams.MATCH_PARENT
+        val contentMaxWidth = if (isTablet) UiTheme.dp(this, 1020) else ViewGroup.LayoutParams.MATCH_PARENT
         body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(baseBodyPadH, baseBodyPadV, baseBodyPadH, UiTheme.dp(this@MainActivity, 36))
@@ -202,6 +283,7 @@ class MainActivity : Activity() {
                 insets
             }
         } else if (Build.VERSION.SDK_INT >= 28) {
+            @Suppress("DEPRECATION")
             root.setOnApplyWindowInsetsListener { _, insets ->
                 val cutout = insets.displayCutout
                 val topSafe = maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0)
@@ -239,13 +321,13 @@ class MainActivity : Activity() {
             setImageResource(R.mipmap.ic_launcher)
         }
         tagLayout.addView(appIcon, LinearLayout.LayoutParams(UiTheme.dp(this, 18), UiTheme.dp(this, 18)).apply { rightMargin = UiTheme.dp(this@MainActivity, 6) })
-        tagLayout.addView(UiTheme.label(this, "AND SERVER", 11, UiTheme.mint, bold = true))
+        tagLayout.addView(UiTheme.label(this, "AND SERVER · MULTI-NODE", 11, UiTheme.mint, bold = true))
         titleContainer.addView(tagLayout, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        val appTitle = UiTheme.label(this, "Central de Servidor", if (isTablet) 28 else 24, UiTheme.textPrimary, bold = true).apply {
+        val appTitle = UiTheme.label(this, "Central de Servidores", if (isTablet) 28 else 24, UiTheme.textPrimary, bold = true).apply {
             setPadding(0, UiTheme.dp(this@MainActivity, 6), 0, UiTheme.dp(this@MainActivity, 2))
         }
-        val appSubtitle = UiTheme.label(this, "Servidor HTTPS local e internet com proteção anti-força bruta", 13, UiTheme.textMuted)
+        val appSubtitle = UiTheme.label(this, "Múltiplos servidores simultâneos: HTTPS, WebDAV, FTP, Streaming, Proxy, Chat e IoT", 13, UiTheme.textMuted)
         titleContainer.addView(appTitle)
         titleContainer.addView(appSubtitle)
         header.addView(titleContainer)
@@ -256,7 +338,7 @@ class MainActivity : Activity() {
             setPadding(UiTheme.dp(this@MainActivity, 4), UiTheme.dp(this@MainActivity, 4), UiTheme.dp(this@MainActivity, 4), UiTheme.dp(this@MainActivity, 4))
         }
 
-        val navTitles = listOf("Visão geral", "Configurar", "Atualizar", "Ajustes")
+        val navTitles = listOf("Visão geral", "Servidores", "Atualizar", "Ajustes")
         navButtons = navTitles.mapIndexed { index, title ->
             Button(this).apply {
                 text = title
@@ -264,12 +346,13 @@ class MainActivity : Activity() {
                 isAllCaps = false
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setOnClickListener {
+                    if (index != 1) editingDraft = null
                     screen = index
                     renderScreen()
                 }
             }.also { btn ->
                 val p = LinearLayout.LayoutParams(
-                    if (isTablet) UiTheme.dp(this, 140) else 0,
+                    if (isTablet) UiTheme.dp(this, 136) else 0,
                     UiTheme.dp(this, 40),
                     if (isTablet) 0f else 1f
                 ).apply {
@@ -315,64 +398,134 @@ class MainActivity : Activity() {
         }
 
         body.removeAllViews()
+        val cluster = currentClusterSnapshot()
+        val allConfigs = ServerRepository.loadAll(this)
+        if (allConfigs.none { it.id == selectedServerId }) {
+            selectedServerId = allConfigs.first().id
+            ServerRepository.setSelectedId(this, selectedServerId)
+        }
 
         when (screen) {
             0 -> dashboardView.render(
-                body,
-                isTablet,
-                service?.snapshot(),
-                selectedScope,
-                onStartStop = {
-                    if (service?.snapshot()?.running == true) stopServer() else startServer()
-                }
+                container = body,
+                isTablet = isTablet,
+                cluster = cluster,
+                selectedServerId = selectedServerId,
+                onSelectServer = { id ->
+                    selectedServerId = id
+                    ServerRepository.setSelectedId(this, id)
+                    dashboardView.update(currentClusterSnapshot(), selectedServerId, isTablet)
+                },
+                onToggleServer = { id, currentlyRunning ->
+                    if (currentlyRunning) stopServerInstance(id) else startServerInstance(id, showDashboard = false)
+                },
+                onEditServer = { id ->
+                    editingDraft = null
+                    selectedServerId = id
+                    ServerRepository.setSelectedId(this, id)
+                    screen = 1
+                    renderScreen()
+                },
+                onCreateServer = {
+                    editingDraft = ServerRepository.createDraft(this, suggestNextDistinctType(allConfigs))
+                    screen = 1
+                    renderScreen()
+                },
+                onStartAll = { startAllServers() },
+                onStopAll = { stopAllServers() }
             )
-            1 -> setupView.render(
-                body,
-                isTablet,
-                selectedScope,
-                selectedType,
-                filters,
-                onScopeChanged = { selectedScope = it },
-                onTypeChanged = { selectedType = it }
-            )
+            1 -> {
+                val targetConfig = editingDraft ?: allConfigs.firstOrNull { it.id == selectedServerId } ?: allConfigs.first()
+                setupView.render(
+                    container = body,
+                    isTablet = isTablet,
+                    allServers = allConfigs,
+                    editingConfig = targetConfig,
+                    isNewDraft = editingDraft != null,
+                    onSelectInstance = { id ->
+                        editingDraft = null
+                        selectedServerId = id
+                        ServerRepository.setSelectedId(this, id)
+                        renderScreen()
+                    },
+                    onCreateNewDraft = {
+                        editingDraft = ServerRepository.createDraft(this, suggestNextDistinctType(allConfigs))
+                        renderScreen()
+                    }
+                )
+            }
             2 -> updatesView.render(body)
             else -> settingsView.render(
-                body,
-                isTablet,
-                selectedType,
-                selectedScope,
-                onTypeChanged = { selectedType = it }
+                container = body,
+                isTablet = isTablet,
+                totalServersCount = cluster.totalCount,
+                activeServersCount = cluster.activeCount
             )
-        }
-
-        if (screen == 0) {
-            dashboardView.update(service?.snapshot(), selectedScope, selectedType, isTablet)
         }
     }
 
-    fun startServer(showDashboard: Boolean = true) {
-        val port = prefs.getInt("port", ServerService.DEFAULT_TLS_PORT)
-        val storageLoc = prefs.getString("storage_location", "internal") ?: "internal"
-        val speedLimit = prefs.getLong("speed_limit", 0L)
-        val intent = Intent(this, ServerService::class.java).setAction(ServerService.ACTION_START)
-            .putExtra(ServerService.EXTRA_PORT, port)
-            .putExtra(ServerService.EXTRA_TYPE, prefs.getString("type", "web"))
-            .putExtra(ServerService.EXTRA_NETWORK_SCOPE, prefs.getString("network_scope", "local"))
-            .putExtra(ServerService.EXTRA_STORAGE_LOCATION, storageLoc)
-            .putExtra(ServerService.EXTRA_SPEED_LIMIT, speedLimit)
-            .putStringArrayListExtra(ServerService.EXTRA_FILTERS, ArrayList(filters))
-            .putExtra(ServerService.EXTRA_WORKERS, prefs.getInt("workers", Runtime.getRuntime().availableProcessors()))
-            .putExtra(ServerService.EXTRA_PASSWORD, prefs.getString("password", ""))
+    /**
+     * Sugere automaticamente um tipo de servidor complementar ainda não criado pelo usuário.
+     */
+    private fun suggestNextDistinctType(existing: List<ServerConfig>): String {
+        val usedTypes = existing.map { it.type }.toSet()
+        val preferredOrder = listOf("ftp", "drive", "streaming", "gallery", "clipboard", "chat", "dropzone", "webhook", "proxy", "monitor", "site", "files", "api", "web")
+        return preferredOrder.firstOrNull { it !in usedTypes } ?: "ftp"
+    }
 
+    /**
+     * Provisiona ou inicia rapidamente um servidor especializado em 1 toque a partir da tela de Ajustes.
+     */
+    private fun quickProvisionServer(typeId: String) {
+        val existing = ServerRepository.loadAll(this).firstOrNull { it.type == typeId }
+        val target = if (existing != null) {
+            existing
+        } else {
+            val draft = ServerRepository.createDraft(this, typeId)
+            ServerRepository.upsert(this, draft)
+            draft
+        }
+        selectedServerId = target.id
+        ServerRepository.setSelectedId(this, target.id)
+        startServerInstance(target.id, showDashboard = true)
+        Toast.makeText(this, "Servidor '${target.name}' ativo na porta ${target.port}!", Toast.LENGTH_SHORT).show()
+    }
+
+    fun startServerInstance(serverId: String, showDashboard: Boolean = true) {
+        val intent = Intent(this, ServerService::class.java)
+            .setAction(ServerService.ACTION_START_INSTANCE)
+            .putExtra(ServerService.EXTRA_SERVER_ID, serverId)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
         if (showDashboard) {
             screen = 0
             renderScreen()
         }
+        handler.postDelayed({ if (screen == 0) dashboardView.update(currentClusterSnapshot(), selectedServerId, isTablet) }, 250)
     }
 
-    fun stopServer() {
-        startService(Intent(this, ServerService::class.java).setAction(ServerService.ACTION_STOP))
+    fun stopServerInstance(serverId: String) {
+        startService(
+            Intent(this, ServerService::class.java)
+                .setAction(ServerService.ACTION_STOP_INSTANCE)
+                .putExtra(ServerService.EXTRA_SERVER_ID, serverId)
+        )
+        handler.postDelayed({ if (screen == 0) dashboardView.update(currentClusterSnapshot(), selectedServerId, isTablet) }, 250)
+    }
+
+    fun startAllServers() {
+        val intent = Intent(this, ServerService::class.java).setAction(ServerService.ACTION_START_ALL)
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+        handler.postDelayed({ if (screen == 0) dashboardView.update(currentClusterSnapshot(), selectedServerId, isTablet) }, 300)
+    }
+
+    fun stopAllServers() {
+        startService(Intent(this, ServerService::class.java).setAction(ServerService.ACTION_STOP_ALL))
+        handler.postDelayed({ if (screen == 0) dashboardView.update(currentClusterSnapshot(), selectedServerId, isTablet) }, 250)
+    }
+
+    private fun restartAllRunningServers() {
+        val runningIds = service?.clusterSnapshot()?.instances?.filter { it.running }?.map { it.id }.orEmpty()
+        runningIds.forEach { id -> startServerInstance(id, showDashboard = false) }
     }
 
     fun clearBlockedIps() {

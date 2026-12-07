@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.view.Gravity
 import android.view.View
@@ -20,17 +21,25 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Painel de Controle (Dashboard) moderno com Design System Liquid Glass.
- * Exibe status online/offline, endereços LAN/WAN, telemetria de hardware (RAM/Disco/Bateria),
- * métricas de tráfego em tempo real, diálogo com QR Code e comandos WebDAV.
+ * Painel de Controle Multi-Servidor (Dashboard) com Design System Liquid Glass.
+ * Permite iniciar/parar múltiplos servidores simultâneos de tipos distintos no mesmo aparelho,
+ * alternar entre instâncias para inspecionar URLs LAN/WAN, QR Codes, métricas e logs,
+ * além de acompanhar telemetria consolidada do cluster.
  */
 class DashboardView(private val activity: Activity) {
 
     private val metricViews = linkedMapOf<String, TextView>()
+    private var clusterStatusBadgeBox: LinearLayout? = null
+    private var clusterSummarySubtitle: TextView? = null
+    private var instancesListContainer: LinearLayout? = null
+    private var lastRosterSignature: String = ""
+
     private var statusBadgeContainer: LinearLayout? = null
     private var scopeBadgeContainer: LinearLayout? = null
     private var powerBadgeContainer: LinearLayout? = null
+    private var protocolChip: TextView? = null
     private var dashboardTitle: TextView? = null
+    private var dashboardSubtitle: TextView? = null
     private var dashboardAddressLan: TextView? = null
     private var dashboardAddressWan: TextView? = null
     private var wanAddressBox: View? = null
@@ -39,51 +48,76 @@ class DashboardView(private val activity: Activity) {
     private var dashboardBrowseBtn: Button? = null
     private var dashboardLog: TextView? = null
     private var dashboardProfile: TextView? = null
+    private var clusterTotalsBanner: TextView? = null
 
-    // Controles visuais de telemetria
     private var ramLabel: TextView? = null
     private var ramBarContainer: LinearLayout? = null
     private var storageLabel: TextView? = null
     private var storageBarContainer: LinearLayout? = null
     private var shieldLabel: TextView? = null
-    private var unbanBtn: Button? = null
 
-    private var activeFilter = "ALL"
-    private var lastRawEvents: List<String> = emptyList()
+    private var activeFilter = "SELECTED"
+    private var filterButtons = linkedMapOf<String, Button>()
+    private var lastSelectedEvents: List<String> = emptyList()
+    private var lastClusterEvents: List<String> = emptyList()
+    private var currentSelectedSnapshot: ServerSnapshot? = null
+
+    private var cbSelectServer: ((String) -> Unit)? = null
+    private var cbToggleServer: ((String, Boolean) -> Unit)? = null
+    private var cbEditServer: ((String) -> Unit)? = null
+    private var cbCreateServer: (() -> Unit)? = null
+    private var cbStartAll: (() -> Unit)? = null
+    private var cbStopAll: (() -> Unit)? = null
 
     fun render(
         container: LinearLayout,
         isTablet: Boolean,
-        snapshot: ServerSnapshot?,
-        selectedScope: String,
-        onStartStop: () -> Unit
+        cluster: ClusterSnapshot,
+        selectedServerId: String,
+        onSelectServer: (String) -> Unit,
+        onToggleServer: (String, Boolean) -> Unit,
+        onEditServer: (String) -> Unit,
+        onCreateServer: () -> Unit,
+        onStartAll: () -> Unit,
+        onStopAll: () -> Unit
     ) {
         container.removeAllViews()
         metricViews.clear()
+        filterButtons.clear()
+        lastRosterSignature = ""
 
-        val port = snapshot?.port
-        val active = snapshot?.running == true && port != null
+        cbSelectServer = onSelectServer
+        cbToggleServer = onToggleServer
+        cbEditServer = onEditServer
+        cbCreateServer = onCreateServer
+        cbStartAll = onStartAll
+        cbStopAll = onStopAll
+
+        val selected = cluster.instances.firstOrNull { it.id == selectedServerId } ?: cluster.instances.firstOrNull()
+        val active = selected?.running == true
 
         if (isTablet) {
             val columns = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
 
             val leftCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-            leftCol.addView(buildServerControlCard(active, isTablet, onStartStop))
+            leftCol.addView(buildMultiServerRosterCard())
+            leftCol.addView(buildServerControlCard(isTablet), UiTheme.marginTop(activity, 14))
             leftCol.addView(buildTelemetryCard(), UiTheme.marginTop(activity, 14))
-            leftCol.addView(buildSecurityInfoCard(selectedScope), UiTheme.marginTop(activity, 14))
 
             val rightCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-            rightCol.addView(buildMetricsSection(active, snapshot))
+            rightCol.addView(buildMetricsSection(active, selected))
             rightCol.addView(buildLogsSection(), UiTheme.marginTop(activity, 14))
+            rightCol.addView(buildSecurityInfoCard(), UiTheme.marginTop(activity, 14))
 
-            columns.addView(leftCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
+            columns.addView(leftCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.18f))
             columns.addView(View(activity), LinearLayout.LayoutParams(UiTheme.dp(activity, 18), 1))
-            columns.addView(rightCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f))
+            columns.addView(rightCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f))
             container.addView(columns)
         } else {
-            container.addView(buildServerControlCard(active, isTablet, onStartStop))
+            container.addView(buildMultiServerRosterCard())
+            container.addView(buildServerControlCard(isTablet), UiTheme.marginTop(activity, 14))
             container.addView(buildTelemetryCard(), UiTheme.marginTop(activity, 14))
-            container.addView(buildMetricsSection(active, snapshot), UiTheme.marginTop(activity, 14))
+            container.addView(buildMetricsSection(active, selected), UiTheme.marginTop(activity, 14))
             container.addView(buildLogsSection(), UiTheme.marginTop(activity, 14))
 
             dashboardProfile = UiTheme.label(activity, "", 12, UiTheme.textSubtle).apply {
@@ -92,9 +126,168 @@ class DashboardView(private val activity: Activity) {
             }
             container.addView(dashboardProfile)
         }
+
+        update(cluster, selectedServerId, isTablet)
     }
 
-    private fun buildServerControlCard(active: Boolean, isTablet: Boolean, onStartStop: () -> Unit): View {
+    /**
+     * Cartão Orquestrador de Múltiplos Servidores Simultâneos.
+     */
+    private fun buildMultiServerRosterCard(): View = UiTheme.glassCard(activity, 20).apply {
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val titleCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(UiTheme.label(activity, "🖧 SERVIDORES NO DISPOSITIVO", 11, UiTheme.mint, bold = true))
+        clusterSummarySubtitle = UiTheme.label(activity, "Toque em um servidor para inspecionar ou controle individualmente", 12, UiTheme.textMuted).apply {
+            setPadding(0, UiTheme.dp(activity, 2), 0, 0)
+        }
+        titleCol.addView(clusterSummarySubtitle)
+        headerRow.addView(titleCol)
+
+        clusterStatusBadgeBox = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        headerRow.addView(clusterStatusBadgeBox)
+        addView(headerRow)
+
+        // Barra de ações em lote (+ Novo, Iniciar Todos, Parar Todos)
+        val bulkRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, UiTheme.dp(activity, 12), 0, UiTheme.dp(activity, 10))
+        }
+
+        val newBtn = UiTheme.glassButton(activity, "➕ NOVO", isPrimary = true, primaryColor = UiTheme.mint) {
+            cbCreateServer?.invoke()
+        }.apply {
+            textSize = 11.5f
+            setPadding(UiTheme.dp(activity, 10), UiTheme.dp(activity, 6), UiTheme.dp(activity, 10), UiTheme.dp(activity, 6))
+        }
+        bulkRow.addView(newBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 38), 1f))
+
+        val startAllBtn = UiTheme.glassButton(activity, "▶ INICIAR TODOS", isPrimary = false) {
+            cbStartAll?.invoke()
+        }.apply {
+            textSize = 11f
+            setPadding(UiTheme.dp(activity, 8), UiTheme.dp(activity, 6), UiTheme.dp(activity, 8), UiTheme.dp(activity, 6))
+        }
+        bulkRow.addView(startAllBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 38), 1.25f).apply {
+            leftMargin = UiTheme.dp(activity, 6)
+        })
+
+        val stopAllBtn = UiTheme.glassButton(activity, "⏹ PARAR TODOS", isPrimary = false) {
+            cbStopAll?.invoke()
+        }.apply {
+            textSize = 11f
+            setTextColor(UiTheme.rose)
+            setPadding(UiTheme.dp(activity, 8), UiTheme.dp(activity, 6), UiTheme.dp(activity, 8), UiTheme.dp(activity, 6))
+        }
+        bulkRow.addView(stopAllBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 38), 1.15f).apply {
+            leftMargin = UiTheme.dp(activity, 6)
+        })
+        addView(bulkRow)
+
+        instancesListContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        addView(instancesListContainer)
+    }
+
+    private fun populateServerRows(instances: List<ServerSnapshot>, selectedId: String) {
+        val box = instancesListContainer ?: return
+        box.removeAllViews()
+
+        instances.forEachIndexed { idx, srv ->
+            val isSelected = srv.id == selectedId
+            val profile = ServerProfiles.get(srv.type)
+            val borderColor = when {
+                isSelected && srv.running -> UiTheme.mint
+                isSelected -> UiTheme.skyBlue
+                srv.running -> Color.argb(95, 16, 185, 129)
+                else -> UiTheme.glassInnerBorder
+            }
+            val bgColor = if (isSelected) Color.argb(175, 22, 35, 58) else UiTheme.glassInnerBg
+
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = UiTheme.roundedDrawable(
+                    activity,
+                    bgColor,
+                    borderColor,
+                    UiTheme.dp(activity, if (isSelected) 2 else 1),
+                    UiTheme.dp(activity, 14).toFloat()
+                )
+                val padH = UiTheme.dp(activity, 12)
+                val padV = UiTheme.dp(activity, 10)
+                setPadding(padH, padV, padH, padV)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { cbSelectServer?.invoke(srv.id) }
+            }
+
+            val infoCol = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val topTitle = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val dotText = if (srv.running) "● " else "○ "
+            val dotView = UiTheme.label(activity, dotText, 12, if (srv.running) UiTheme.mint else UiTheme.textSubtle, bold = true)
+            topTitle.addView(dotView)
+            topTitle.addView(UiTheme.label(activity, "${profile.icon} ${srv.name}", 14, UiTheme.textPrimary, bold = true))
+            infoCol.addView(topTitle)
+
+            val folderHint = if (srv.subFolder.isNotEmpty()) " · /${srv.subFolder}" else ""
+            val scopeHint = if (srv.networkScope == "internet") "WAN" else "LAN"
+            val metaLine = "${profile.shortName} · ${srv.scheme.uppercase()} :${srv.port} · $scopeHint$folderHint"
+            infoCol.addView(UiTheme.label(activity, metaLine, 11, UiTheme.textMuted).apply {
+                setPadding(0, UiTheme.dp(activity, 2), 0, 0)
+            })
+            row.addView(infoCol)
+
+            val editBtn = Button(activity).apply {
+                text = "⚙️"
+                textSize = 12f
+                background = UiTheme.roundedDrawable(activity, UiTheme.panel, UiTheme.panelBorder, UiTheme.dp(activity, 1), UiTheme.dp(activity, 10).toFloat())
+                setPadding(0, 0, 0, 0)
+                setOnClickListener { cbEditServer?.invoke(srv.id) }
+            }
+            row.addView(editBtn, LinearLayout.LayoutParams(UiTheme.dp(activity, 36), UiTheme.dp(activity, 34)).apply {
+                leftMargin = UiTheme.dp(activity, 6)
+            })
+
+            val toggleBtn = Button(activity).apply {
+                text = if (srv.running) "PARAR" else "INICIAR"
+                textSize = 11f
+                isAllCaps = false
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                background = UiTheme.roundedDrawable(
+                    activity,
+                    if (srv.running) UiTheme.rose else UiTheme.mint,
+                    0,
+                    0,
+                    UiTheme.dp(activity, 10).toFloat()
+                )
+                setPadding(UiTheme.dp(activity, 10), 0, UiTheme.dp(activity, 10), 0)
+                setOnClickListener { cbToggleServer?.invoke(srv.id, srv.running) }
+            }
+            row.addView(toggleBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(activity, 34)).apply {
+                leftMargin = UiTheme.dp(activity, 6)
+            })
+
+            box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (idx > 0) topMargin = UiTheme.dp(activity, 8)
+            })
+        }
+    }
+
+    private fun buildServerControlCard(isTablet: Boolean): View {
         return UiTheme.glassCard(activity, 20).apply {
             val statusHeader = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -116,19 +309,22 @@ class DashboardView(private val activity: Activity) {
             }
             statusHeader.addView(powerBadgeContainer)
 
-            val spacer = View(activity)
-            statusHeader.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
+            statusHeader.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
 
-            val secureChip = UiTheme.label(activity, "🔒 TLS 1.3", 11, UiTheme.textSubtle)
-            statusHeader.addView(secureChip)
+            protocolChip = UiTheme.label(activity, "🔒 TLS 1.3", 11, UiTheme.textSubtle, bold = true)
+            statusHeader.addView(protocolChip)
             addView(statusHeader)
 
-            dashboardTitle = UiTheme.label(activity, "", if (isTablet) 21 else 19, UiTheme.textPrimary, bold = true).apply {
-                setPadding(0, UiTheme.dp(activity, 14), 0, UiTheme.dp(activity, 4))
+            dashboardTitle = UiTheme.label(activity, "", if (isTablet) 20 else 18, UiTheme.textPrimary, bold = true).apply {
+                setPadding(0, UiTheme.dp(activity, 12), 0, UiTheme.dp(activity, 2))
             }
             addView(dashboardTitle)
 
-            // Caixa de Endereço Local (LAN)
+            dashboardSubtitle = UiTheme.label(activity, "", 12, UiTheme.textMuted).apply {
+                setPadding(0, 0, 0, UiTheme.dp(activity, 4))
+            }
+            addView(dashboardSubtitle)
+
             val lanBox = UiTheme.glassInner(activity, 14).apply {
                 isClickable = true
                 isFocusable = true
@@ -148,7 +344,6 @@ class DashboardView(private val activity: Activity) {
             lanBox.addView(dashboardAddressLan)
             addView(lanBox, UiTheme.marginTop(activity, 10))
 
-            // Caixa de Endereço Público / WAN
             val wanBox = UiTheme.glassInner(activity, 14).apply {
                 isClickable = true
                 isFocusable = true
@@ -169,72 +364,67 @@ class DashboardView(private val activity: Activity) {
             wanAddressBox = wanBox
             addView(wanBox, UiTheme.marginTop(activity, 8))
 
-            // Linha com Botões de Ação
             val actionRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
 
             dashboardAction = Button(activity).apply {
-                textSize = 13f
+                textSize = 12.5f
                 isAllCaps = false
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setOnClickListener { onStartStop() }
+                setOnClickListener {
+                    val snap = currentSelectedSnapshot ?: return@setOnClickListener
+                    cbToggleServer?.invoke(snap.id, snap.running)
+                }
             }
-            actionRow.addView(dashboardAction, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 48), 1.2f))
+            actionRow.addView(dashboardAction, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 46), 1.2f))
 
             dashboardQrBtn = UiTheme.glassButton(activity, "📱 QR CODE", isPrimary = false) {
+                val snap = currentSelectedSnapshot
                 val currentUrl = dashboardAddressLan?.tag as? String ?: ""
-                if (currentUrl.isNotEmpty()) {
-                    showQrDialog(currentUrl)
+                if (snap != null && currentUrl.isNotEmpty()) {
+                    showQrDialog(currentUrl, snap)
                 } else {
-                    Toast.makeText(activity, "Inicie o servidor para exibir o QR Code", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, "Inicie este servidor para gerar o QR Code", Toast.LENGTH_SHORT).show()
                 }
             }
-            actionRow.addView(
-                dashboardQrBtn,
-                LinearLayout.LayoutParams(0, UiTheme.dp(activity, 48), 0.9f).apply {
-                    leftMargin = UiTheme.dp(activity, 8)
-                }
-            )
+            actionRow.addView(dashboardQrBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 46), 0.9f).apply {
+                leftMargin = UiTheme.dp(activity, 8)
+            })
 
             dashboardBrowseBtn = UiTheme.glassButton(activity, "🌐 ABRIR", isPrimary = false) {
+                val snap = currentSelectedSnapshot
                 val currentUrl = dashboardAddressLan?.tag as? String ?: ""
-                if (currentUrl.isNotEmpty()) {
-                    try {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl))
-                        activity.startActivity(intent)
-                    } catch (_: Exception) {
-                        Toast.makeText(activity, "Navegador padrão não disponível", Toast.LENGTH_SHORT).show()
-                    }
+                if (currentUrl.isEmpty()) {
+                    Toast.makeText(activity, "Inicie este servidor antes de abrir", Toast.LENGTH_SHORT).show()
+                } else if (snap?.scheme == "ftp") {
+                    copyToClipboard("Endereço FTP", currentUrl)
+                    Toast.makeText(activity, "URL FTP copiada! Cole no FileZilla ou Windows Explorer.", Toast.LENGTH_LONG).show()
                 } else {
-                    Toast.makeText(activity, "Inicie o servidor antes de abrir no navegador", Toast.LENGTH_SHORT).show()
+                    try {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
+                    } catch (_: Exception) {
+                        Toast.makeText(activity, "Navegador não disponível", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
-            actionRow.addView(
-                dashboardBrowseBtn,
-                LinearLayout.LayoutParams(0, UiTheme.dp(activity, 48), 0.7f).apply {
-                    leftMargin = UiTheme.dp(activity, 8)
-                }
-            )
+            actionRow.addView(dashboardBrowseBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 46), 0.75f).apply {
+                leftMargin = UiTheme.dp(activity, 8)
+            })
 
             addView(actionRow, UiTheme.marginTop(activity, 14))
         }
     }
 
-    /**
-     * Cartão de Telemetria de Hardware com Design Liquid Glass (RAM, Armazenamento e Bateria).
-     */
     private fun buildTelemetryCard(): View = UiTheme.glassCard(activity, 18).apply {
         val titleRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         titleRow.addView(UiTheme.label(activity, "⚡ TELEMETRIA DE HARDWARE & SISTEMA", 11, UiTheme.violet, bold = true))
-        val spacer = View(activity)
-        titleRow.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
+        titleRow.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
         shieldLabel = UiTheme.label(activity, "Escudo Ativo", 11, UiTheme.mint, bold = true)
         titleRow.addView(shieldLabel)
         addView(titleRow)
 
-        // Monitor de Memória RAM
         ramLabel = UiTheme.label(activity, "RAM: Carregando...", 12, UiTheme.textPrimary).apply {
             setPadding(0, UiTheme.dp(activity, 10), 0, UiTheme.dp(activity, 4))
         }
@@ -242,7 +432,6 @@ class DashboardView(private val activity: Activity) {
         ramBarContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         addView(ramBarContainer)
 
-        // Monitor de Armazenamento
         storageLabel = UiTheme.label(activity, "Armazenamento: Carregando...", 12, UiTheme.textPrimary).apply {
             setPadding(0, UiTheme.dp(activity, 10), 0, UiTheme.dp(activity, 4))
         }
@@ -251,16 +440,9 @@ class DashboardView(private val activity: Activity) {
         addView(storageBarContainer)
     }
 
-    private fun buildSecurityInfoCard(selectedScope: String): View = UiTheme.glassCard(activity, 18).apply {
-        val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
-        addView(UiTheme.label(activity, "PERFIL, REDE E SEGURANÇA", 11, UiTheme.textSubtle, bold = true))
-        val configName = ServerProfiles.nameOf(prefs.getString("type", "web") ?: "web")
-        val scopeName = if (selectedScope == "internet") "Toda a Internet (Público)" else "Rede Local (LAN)"
-        dashboardProfile = UiTheme.label(
-            activity,
-            "Perfil: $configName\nModo de Rede: $scopeName\nPorta: ${prefs.getInt("port", ServerService.DEFAULT_TLS_PORT)}\nProtocolo: HTTPS / TLS 1.3\nEscudo Força Bruta: Ativo (Auto-Ban)",
-            13, UiTheme.textMuted
-        ).apply {
+    private fun buildSecurityInfoCard(): View = UiTheme.glassCard(activity, 18).apply {
+        addView(UiTheme.label(activity, "DETALHES DA INSTÂNCIA SELECIONADA", 11, UiTheme.textSubtle, bold = true))
+        dashboardProfile = UiTheme.label(activity, "", 13, UiTheme.textMuted).apply {
             setPadding(0, UiTheme.dp(activity, 8), 0, 0)
             setLineSpacing(UiTheme.dp(activity, 4).toFloat(), 1f)
         }
@@ -269,11 +451,13 @@ class DashboardView(private val activity: Activity) {
 
     private fun buildMetricsSection(active: Boolean, snapshot: ServerSnapshot?): View {
         val container = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        container.addView(
-            UiTheme.label(activity, "ATIVIDADE DO SERVIDOR", 11, UiTheme.mint, bold = true).apply {
-                setPadding(UiTheme.dp(activity, 2), 0, 0, UiTheme.dp(activity, 8))
-            }
-        )
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(UiTheme.dp(activity, 2), 0, 0, UiTheme.dp(activity, 6))
+        }
+        headerRow.addView(UiTheme.label(activity, "ATIVIDADE DO SERVIDOR SELECIONADO", 11, UiTheme.mint, bold = true))
+        container.addView(headerRow)
 
         val statsCard = UiTheme.glassCard(activity, 18)
         val uptime = if (active) FormatUtils.formatDuration(System.currentTimeMillis() - (snapshot?.startedAt ?: 0)) else "—"
@@ -287,7 +471,7 @@ class DashboardView(private val activity: Activity) {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, UiTheme.dp(activity, 14), 0, 0)
         }
-        row2.addView(createMetric("ARQUIVOS HOSPEDADOS", snapshot?.files?.toString() ?: "0"), LinearLayout.LayoutParams(0, -2, 1f))
+        row2.addView(createMetric("ARQUIVOS NA PASTA", snapshot?.files?.toString() ?: "0"), LinearLayout.LayoutParams(0, -2, 1f))
         row2.addView(createMetric("TEMPO ATIVO", uptime), LinearLayout.LayoutParams(0, -2, 1f))
         statsCard.addView(row2)
 
@@ -298,6 +482,11 @@ class DashboardView(private val activity: Activity) {
         row3.addView(createMetric("DADOS RECEBIDOS", FormatUtils.formatBytes(snapshot?.bytesReceived ?: 0)), LinearLayout.LayoutParams(0, -2, 1f))
         row3.addView(createMetric("DADOS ENVIADOS", FormatUtils.formatBytes(snapshot?.bytesSent ?: 0)), LinearLayout.LayoutParams(0, -2, 1f))
         statsCard.addView(row3)
+
+        clusterTotalsBanner = UiTheme.label(activity, "", 11, UiTheme.skyBlue, bold = true).apply {
+            setPadding(0, UiTheme.dp(activity, 12), 0, 0)
+        }
+        statsCard.addView(clusterTotalsBanner)
 
         container.addView(statsCard)
         return container
@@ -323,17 +512,17 @@ class DashboardView(private val activity: Activity) {
                 gravity = Gravity.CENTER_VERTICAL
             }
             headerRow.addView(UiTheme.label(activity, "LOG DE CONEXÕES EM TEMPO REAL", 11, UiTheme.textSubtle, bold = true))
-            val spacer = View(activity)
-            headerRow.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
+            headerRow.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
 
             val copyLogBtn = UiTheme.label(activity, "Copiar Tudo", 11, UiTheme.mint, bold = true).apply {
                 isClickable = true
                 isFocusable = true
                 setPadding(UiTheme.dp(activity, 8), UiTheme.dp(activity, 4), UiTheme.dp(activity, 4), UiTheme.dp(activity, 4))
                 setOnClickListener {
-                    val logs = lastRawEvents.joinToString("\n")
+                    val source = if (activeFilter == "CLUSTER") lastClusterEvents else lastSelectedEvents
+                    val logs = source.joinToString("\n")
                     if (logs.isNotEmpty()) {
-                        copyToClipboard("Logs do Servidor", logs)
+                        copyToClipboard("Logs AndServer", logs)
                     } else {
                         Toast.makeText(activity, "Nenhum log para copiar", Toast.LENGTH_SHORT).show()
                     }
@@ -342,35 +531,34 @@ class DashboardView(private val activity: Activity) {
             headerRow.addView(copyLogBtn)
             addView(headerRow)
 
-            // Pílulas de filtro de logs
             val filterRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, UiTheme.dp(activity, 8), 0, UiTheme.dp(activity, 8))
             }
-            val filters = listOf("ALL" to "Todos", "ERRORS" to "Erros", "MEDIA" to "Mídia", "FILES" to "Arquivos")
+            val filters = listOf(
+                "SELECTED" to "Selecionado",
+                "CLUSTER" to "Todos Servidores",
+                "ERRORS" to "Erros",
+                "FILES" to "Tráfego"
+            )
             filters.forEach { (key, label) ->
                 val btn = Button(activity).apply {
                     text = label
                     textSize = 10f
                     isAllCaps = false
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setTextColor(if (activeFilter == key) Color.WHITE else UiTheme.textSubtle)
-                    background = UiTheme.roundedDrawable(
-                        activity,
-                        if (activeFilter == key) UiTheme.mintDark else UiTheme.glassInnerBg,
-                        if (activeFilter == key) UiTheme.mint else UiTheme.glassInnerBorder,
-                        UiTheme.dp(activity, 1),
-                        UiTheme.dp(activity, 10).toFloat()
-                    )
                     setOnClickListener {
                         activeFilter = key
+                        updateFilterButtonStyles()
                         refreshLogsView()
                     }
                 }
+                filterButtons[key] = btn
                 filterRow.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(activity, 28)).apply {
                     rightMargin = UiTheme.dp(activity, 6)
                 })
             }
+            updateFilterButtonStyles()
             addView(filterRow)
 
             val logCard = UiTheme.glassCard(activity, 14).apply {
@@ -387,64 +575,119 @@ class DashboardView(private val activity: Activity) {
         }
     }
 
-    private fun refreshLogsView() {
-        val filtered = when (activeFilter) {
-            "ERRORS" -> lastRawEvents.filter { it.contains("404") || it.contains("500") || it.contains("401") || it.contains("429") || it.contains("recusada") || it.contains("Falha") }
-            "MEDIA" -> lastRawEvents.filter { it.contains(".mp4") || it.contains(".mkv") || it.contains(".mp3") || it.contains("/stream") || it.contains("206 Partial") }
-            "FILES" -> lastRawEvents.filter { it.contains("/files/") || it.contains("Upload") || it.contains("DAV") }
-            else -> lastRawEvents
-        }
-        dashboardLog?.text = if (filtered.isEmpty()) {
-            "Nenhuma requisição recebida com o filtro selecionado."
-        } else {
-            filtered.take(10).joinToString("\n\n")
+    private fun updateFilterButtonStyles() {
+        filterButtons.forEach { (key, btn) ->
+            val selected = activeFilter == key
+            btn.setTextColor(if (selected) Color.WHITE else UiTheme.textSubtle)
+            btn.background = UiTheme.roundedDrawable(
+                activity,
+                if (selected) UiTheme.mintDark else UiTheme.glassInnerBg,
+                if (selected) UiTheme.mint else UiTheme.glassInnerBorder,
+                UiTheme.dp(activity, 1),
+                UiTheme.dp(activity, 10).toFloat()
+            )
         }
     }
 
-    fun update(snapshot: ServerSnapshot?, selectedScope: String, selectedType: String, isTablet: Boolean) {
-        val port = snapshot?.port
-        val active = snapshot?.running == true && port != null
-        val isInternet = selectedScope == "internet"
-        val prefs = activity.getSharedPreferences("andserver", Context.MODE_PRIVATE)
+    private fun refreshLogsView() {
+        val base = if (activeFilter == "CLUSTER") lastClusterEvents else lastSelectedEvents
+        val filtered = when (activeFilter) {
+            "ERRORS" -> lastClusterEvents.filter {
+                it.contains("404") || it.contains("500") || it.contains("401") || it.contains("403") ||
+                    it.contains("429") || it.contains("530") || it.contains("bloqueado") || it.contains("Falha")
+            }
+            "FILES" -> base.filter {
+                it.contains("/files/") || it.contains("Upload") || it.contains("Download") ||
+                    it.contains("FTP") || it.contains("DAV") || it.contains("PROXY") || it.contains("CONNECT")
+            }
+            else -> base
+        }
+        dashboardLog?.text = if (filtered.isEmpty()) {
+            "Nenhum evento registrado para o filtro atual."
+        } else {
+            filtered.take(12).joinToString("\n\n")
+        }
+    }
+
+    fun update(cluster: ClusterSnapshot, selectedServerId: String, isTablet: Boolean) {
+        val selected = cluster.instances.firstOrNull { it.id == selectedServerId } ?: cluster.instances.firstOrNull()
+        currentSelectedSnapshot = selected
+
+        // Atualiza cabeçalho do Cluster Multi-Servidor
+        clusterStatusBadgeBox?.removeAllViews()
+        clusterStatusBadgeBox?.addView(
+            UiTheme.liquidBadge(
+                activity,
+                "${cluster.activeCount} / ${cluster.totalCount} ONLINE",
+                if (cluster.activeCount > 0) UiTheme.mint else UiTheme.amber,
+                if (cluster.activeCount > 0) UiTheme.mintDark else UiTheme.amberDark
+            )
+        )
+        clusterSummarySubtitle?.text = if (cluster.activeCount > 0) {
+            val activePorts = cluster.instances.filter { it.running }.joinToString(", ") { "${it.scheme.uppercase()} :${it.port}" }
+            "Em execução: $activePorts"
+        } else {
+            "${cluster.totalCount} servidor(es) configurado(s) · Todos parados"
+        }
+
+        // Reconstrói lista de instâncias apenas se houve mudança estrutural/estado
+        val sig = "$selectedServerId|" + cluster.instances.joinToString(";") {
+            "${it.id}:${it.running}:${it.port}:${it.name}:${it.type}:${it.networkScope}:${it.subFolder}"
+        }
+        if (sig != lastRosterSignature) {
+            lastRosterSignature = sig
+            populateServerRows(cluster.instances, selected?.id ?: selectedServerId)
+        }
+
+        val port = selected?.port ?: ServerService.DEFAULT_TLS_PORT
+        val active = selected?.running == true
+        val isInternet = selected?.networkScope == "internet"
+        val scheme = selected?.scheme ?: "https"
+        val profile = ServerProfiles.get(selected?.type ?: "web")
 
         statusBadgeContainer?.removeAllViews()
-        val statusBadge = UiTheme.liquidBadge(
-            activity,
-            if (active) "ONLINE" else "PARADO",
-            if (active) UiTheme.mint else UiTheme.amber,
-            if (active) UiTheme.mintDark else UiTheme.amberDark
+        statusBadgeContainer?.addView(
+            UiTheme.liquidBadge(
+                activity,
+                if (active) "ONLINE" else "PARADO",
+                if (active) UiTheme.mint else UiTheme.amber,
+                if (active) UiTheme.mintDark else UiTheme.amberDark
+            )
         )
-        statusBadgeContainer?.addView(statusBadge)
 
         scopeBadgeContainer?.removeAllViews()
-        val scopeBadge = UiTheme.liquidBadge(
-            activity,
-            if (isInternet) "WAN / PÚBLICO" else "REDE LOCAL",
-            if (isInternet) UiTheme.skyBlue else UiTheme.mint,
-            if (isInternet) UiTheme.skyBlueDark else UiTheme.mintDark
-        )
-        scopeBadgeContainer?.addView(scopeBadge)
-
-        val powerInfo = snapshot?.powerProfile.orEmpty()
-        powerBadgeContainer?.removeAllViews()
-        if (powerInfo.isNotEmpty()) {
-            val powerBadge = UiTheme.liquidBadge(
+        scopeBadgeContainer?.addView(
+            UiTheme.liquidBadge(
                 activity,
-                if (snapshot?.batteryTemp ?: 0f > 0) "%.1f°C".format(snapshot!!.batteryTemp) else "⚡ MODO INTELIGENTE",
-                UiTheme.violet,
-                UiTheme.violetDark
+                if (isInternet) "WAN / PÚBLICO" else "REDE LOCAL",
+                if (isInternet) UiTheme.skyBlue else UiTheme.mint,
+                if (isInternet) UiTheme.skyBlueDark else UiTheme.mintDark
             )
-            powerBadgeContainer?.addView(powerBadge)
+        )
+
+        powerBadgeContainer?.removeAllViews()
+        if (cluster.powerProfile.isNotEmpty()) {
+            powerBadgeContainer?.addView(
+                UiTheme.liquidBadge(
+                    activity,
+                    if (cluster.batteryTemp > 0) "%.1f°C".format(cluster.batteryTemp) else "⚡ SMART",
+                    UiTheme.violet,
+                    UiTheme.violetDark
+                )
+            )
         }
 
-        dashboardTitle?.text = if (active) {
-            "Servidor Ativo em HTTPS (Porta $port)"
-        } else {
-            "Servidor Parado (Pronto para Iniciar)"
+        protocolChip?.text = when (scheme) {
+            "ftp" -> "📡 FTP RFC 959"
+            "http" -> "🔀 HTTP / TCP"
+            else -> "🔒 TLS 1.3"
         }
+
+        dashboardTitle?.text = "${profile.icon} ${selected?.name ?: profile.shortName} · ${if (active) "Porta $port" else "Parado (Porta $port)"}"
+        dashboardSubtitle?.text = profile.description
 
         val lanIp = FormatUtils.getLanAddress()
-        val lanUrl = if (active) "https://$lanIp:$port" else "https://$lanIp:${prefs.getInt("port", ServerService.DEFAULT_TLS_PORT)}"
+        val lanUrl = "$scheme://$lanIp:$port"
         dashboardAddressLan?.apply {
             text = if (active) lanUrl else "$lanUrl  (offline)"
             tag = if (active) lanUrl else ""
@@ -452,26 +695,28 @@ class DashboardView(private val activity: Activity) {
 
         wanAddressBox?.visibility = if (isInternet) View.VISIBLE else View.GONE
         if (isInternet) {
-            val publicIp = snapshot?.publicIp
-            val wanUrl = if (active && !publicIp.isNullOrEmpty()) "https://$publicIp:$port" else null
+            val publicIp = selected.publicIp
+            val wanUrl = if (active && !publicIp.isNullOrEmpty()) "$scheme://$publicIp:$port" else null
             dashboardAddressWan?.apply {
                 text = when {
                     active && wanUrl != null -> wanUrl
                     active && publicIp == null -> "Detectando IP público externo..."
-                    else -> "Inicie o servidor para expor à internet."
+                    else -> "Inicie este servidor para expor à internet."
                 }
                 tag = wanUrl
             }
         }
 
+        dashboardBrowseBtn?.text = if (scheme == "ftp") "📋 COPIAR" else "🌐 ABRIR"
+
         dashboardAction?.apply {
-            text = if (active) "PARAR SERVIDOR" else "INICIAR SERVIDOR"
+            text = if (active) "PARAR ESTE SERVIDOR" else "INICIAR ESTE SERVIDOR"
             setTextColor(Color.WHITE)
             background = if (active) {
                 UiTheme.roundedDrawable(activity, UiTheme.rose, 0, 0, UiTheme.dp(activity, 14).toFloat())
             } else {
-                android.graphics.drawable.GradientDrawable(
-                    android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
                     intArrayOf(UiTheme.mint, UiTheme.skyBlue)
                 ).apply {
                     cornerRadius = UiTheme.dp(activity, 14).toFloat()
@@ -479,54 +724,58 @@ class DashboardView(private val activity: Activity) {
             }
         }
 
-        // Atualização de telemetria de hardware
-        val ramTotal = snapshot?.ramTotalBytes ?: 0L
-        val ramUsed = snapshot?.ramUsedBytes ?: 0L
-        if (ramTotal > 0) {
-            val ramPercent = ((ramUsed * 100) / ramTotal).toInt()
-            ramLabel?.text = "RAM: ${FormatUtils.formatBytes(ramUsed)} usados de ${FormatUtils.formatBytes(ramTotal)} ($ramPercent%)"
+        if (cluster.ramTotalBytes > 0) {
+            val ramPercent = ((cluster.ramUsedBytes * 100) / cluster.ramTotalBytes).toInt()
+            ramLabel?.text = "RAM: ${FormatUtils.formatBytes(cluster.ramUsedBytes)} usados de ${FormatUtils.formatBytes(cluster.ramTotalBytes)} ($ramPercent%)"
             ramBarContainer?.removeAllViews()
-            ramBarContainer?.addView(UiTheme.liquidProgressBar(
-                activity,
-                ramPercent,
-                if (ramPercent > 85) UiTheme.rose else if (ramPercent > 70) UiTheme.amber else UiTheme.violet
-            ))
+            ramBarContainer?.addView(
+                UiTheme.liquidProgressBar(
+                    activity,
+                    ramPercent,
+                    if (ramPercent > 85) UiTheme.rose else if (ramPercent > 70) UiTheme.amber else UiTheme.violet
+                )
+            )
         }
 
-        val storageTotal = snapshot?.storageTotalBytes ?: 0L
-        val storageFree = snapshot?.storageFreeBytes ?: 0L
-        if (storageTotal > 0) {
-            val storageUsed = storageTotal - storageFree
-            val storagePercent = ((storageUsed * 100) / storageTotal).toInt()
-            storageLabel?.text = "Armazenamento: ${FormatUtils.formatBytes(storageFree)} livres de ${FormatUtils.formatBytes(storageTotal)}"
+        val sTotal = selected?.storageTotalBytes?.takeIf { it > 0 } ?: cluster.storageTotalBytes
+        val sFree = if ((selected?.storageTotalBytes ?: 0) > 0) selected!!.storageFreeBytes else cluster.storageFreeBytes
+        if (sTotal > 0) {
+            val sUsed = sTotal - sFree
+            val sPercent = ((sUsed * 100) / sTotal).toInt()
+            storageLabel?.text = "Armazenamento: ${FormatUtils.formatBytes(sFree)} livres de ${FormatUtils.formatBytes(sTotal)}"
             storageBarContainer?.removeAllViews()
-            storageBarContainer?.addView(UiTheme.liquidProgressBar(
-                activity,
-                storagePercent,
-                if (storagePercent > 90) UiTheme.rose else UiTheme.skyBlue
-            ))
+            storageBarContainer?.addView(
+                UiTheme.liquidProgressBar(
+                    activity,
+                    sPercent,
+                    if (sPercent > 90) UiTheme.rose else UiTheme.skyBlue
+                )
+            )
         }
 
-        val blockedCount = snapshot?.blockedIpsCount ?: 0
-        shieldLabel?.text = if (blockedCount > 0) "⚠️ $blockedCount IPs bloqueados" else "🛡️ Escudo Ativo (0 Bans)"
-        shieldLabel?.setTextColor(if (blockedCount > 0) UiTheme.amber else UiTheme.mint)
+        shieldLabel?.text = if (cluster.totalBlockedIps > 0) "⚠️ ${cluster.totalBlockedIps} IPs banidos" else "🛡️ Escudo Ativo (0 Bans)"
+        shieldLabel?.setTextColor(if (cluster.totalBlockedIps > 0) UiTheme.amber else UiTheme.mint)
 
-        metricViews["REQUISIÇÕES"]?.text = snapshot?.requests?.toString() ?: "0"
-        metricViews["CONEXÕES ATIVAS"]?.text = snapshot?.clients?.toString() ?: "0"
-        metricViews["ARQUIVOS HOSPEDADOS"]?.text = snapshot?.files?.toString() ?: "0"
-        metricViews["TEMPO ATIVO"]?.text = if (active && snapshot != null) FormatUtils.formatDuration(System.currentTimeMillis() - snapshot.startedAt) else "—"
-        metricViews["DADOS RECEBIDOS"]?.text = FormatUtils.formatBytes(snapshot?.bytesReceived ?: 0)
-        metricViews["DADOS ENVIADOS"]?.text = FormatUtils.formatBytes(snapshot?.bytesSent ?: 0)
+        metricViews["REQUISIÇÕES"]?.text = selected?.requests?.toString() ?: "0"
+        metricViews["CONEXÕES ATIVAS"]?.text = selected?.clients?.toString() ?: "0"
+        metricViews["ARQUIVOS NA PASTA"]?.text = selected?.files?.toString() ?: "0"
+        metricViews["TEMPO ATIVO"]?.text = if (active) FormatUtils.formatDuration(System.currentTimeMillis() - selected.startedAt) else "—"
+        metricViews["DADOS RECEBIDOS"]?.text = FormatUtils.formatBytes(selected?.bytesReceived ?: 0)
+        metricViews["DADOS ENVIADOS"]?.text = FormatUtils.formatBytes(selected?.bytesSent ?: 0)
 
-        lastRawEvents = snapshot?.recentEvents.orEmpty()
+        clusterTotalsBanner?.text = "Σ Total no Dispositivo (${cluster.activeCount}/${cluster.totalCount} ativos): " +
+            "${cluster.totalRequests} reqs · ${cluster.totalClients} clientes · ↑ ${FormatUtils.formatBytes(cluster.totalBytesSent)} · ↓ ${FormatUtils.formatBytes(cluster.totalBytesReceived)}"
+
+        lastSelectedEvents = selected?.recentEvents.orEmpty()
+        lastClusterEvents = cluster.instances.flatMap { it.recentEvents }.sortedDescending()
         refreshLogsView()
 
-        val configName = ServerProfiles.nameOf(selectedType)
-        val storageLoc = if (snapshot?.storageLocation == "external") "SD/Externo" else "Interno"
-        dashboardProfile?.text = "Perfil: $configName · Modo: ${if (isInternet) "Internet" else "Local"} · Armazenamento: $storageLoc\n$powerInfo · Porta ${prefs.getInt("port", ServerService.DEFAULT_TLS_PORT)} · HTTPS"
+        val storageLoc = if (selected?.storageLocation == "external") "Cartão SD / Externo" else "Interno"
+        val folderInfo = if (selected?.subFolder.isNullOrEmpty()) "/hosted (Raiz)" else "/hosted/${selected.subFolder}"
+        dashboardProfile?.text = "Instância: ${selected?.name ?: "—"}\nTipo: ${profile.name}\nModo: ${if (isInternet) "Toda a Internet (WAN)" else "Rede Local (LAN)"}\nDiretório: $folderInfo ($storageLoc)\nProtocolo: ${scheme.uppercase()} na porta $port"
     }
 
-    private fun showQrDialog(url: String) {
+    private fun showQrDialog(url: String, snap: ServerSnapshot) {
         val dialog = Dialog(activity)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val view = UiTheme.glassCard(activity, 24).apply {
@@ -535,8 +784,9 @@ class DashboardView(private val activity: Activity) {
             setPadding(pad, pad, pad, pad)
         }
 
-        view.addView(UiTheme.label(activity, "Conectar via QR Code", 18, UiTheme.textPrimary, bold = true))
-        view.addView(UiTheme.label(activity, "Aponte a câmera de outro celular, tablet ou PC na mesma rede:", 13, UiTheme.textMuted).apply {
+        val profile = ServerProfiles.get(snap.type)
+        view.addView(UiTheme.label(activity, "${profile.icon} ${snap.name}", 18, UiTheme.textPrimary, bold = true))
+        view.addView(UiTheme.label(activity, "Aponte a câmera ou utilize o comando rápido para ${profile.shortName}:", 13, UiTheme.textMuted).apply {
             setPadding(0, UiTheme.dp(activity, 4), 0, UiTheme.dp(activity, 14))
             gravity = Gravity.CENTER_HORIZONTAL
         })
@@ -561,18 +811,26 @@ class DashboardView(private val activity: Activity) {
         }
         view.addView(urlText)
 
-        // Comandos de montagem WebDAV para Windows e Mac
+        val (helperTitle, helperCmd) = when (snap.type) {
+            "ftp" -> "CONECTAR VIA FTP (EXPLORER / FILEZILLA / CLI):" to url
+            "drive" -> "MONTAR UNIDADE WEBDAV (WINDOWS / MAC):" to "net use Z: $url/webdav"
+            "streaming" -> "PLAYLIST M3U (VLC / KODI / SMART TV):" to "$url/stream/playlist.m3u"
+            "proxy" -> "SCRIPT AUTOMÁTICO DE PROXY (PAC URL):" to "$url/proxy.pac"
+            "webhook" -> "ENVIAR WEBHOOK DE TESTE (CURL):" to "curl -k -X POST $url/hook/teste -d '{\"ok\":true}'"
+            "monitor" -> "ENDPOINT PROMETHEUS METRICS:" to "$url/metrics"
+            else -> "ACESSO DIRETO (TOQUE PARA COPIAR):" to url
+        }
+
         val cmdBox = UiTheme.glassInner(activity, 12).apply {
-            addView(UiTheme.label(activity, "COMANDO WEBDAV (WINDOWS / MAC):", 9, UiTheme.skyBlue, bold = true))
-            val cmd = "net use Z: $url"
+            addView(UiTheme.label(activity, helperTitle, 9, UiTheme.skyBlue, bold = true))
             val cmdTxt = TextView(activity).apply {
-                text = cmd
+                text = helperCmd
                 textSize = 11f
                 typeface = Typeface.MONOSPACE
                 setTextColor(Color.WHITE)
                 setPadding(0, UiTheme.dp(activity, 4), 0, 0)
                 isClickable = true
-                setOnClickListener { copyToClipboard("Comando WebDAV", cmd) }
+                setOnClickListener { copyToClipboard("Comando", helperCmd) }
             }
             addView(cmdTxt)
         }
@@ -586,10 +844,10 @@ class DashboardView(private val activity: Activity) {
         val shareBtn = UiTheme.glassButton(activity, "COMPARTILHAR", isPrimary = true, primaryColor = UiTheme.mint) {
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "Acesse meu Servidor AndServer")
-                putExtra(Intent.EXTRA_TEXT, "Conecte-se ao meu servidor AndServer: $url")
+                putExtra(Intent.EXTRA_SUBJECT, "Servidor AndServer · ${snap.name}")
+                putExtra(Intent.EXTRA_TEXT, "Acesse ${snap.name} (${profile.shortName}): $url")
             }
-            activity.startActivity(Intent.createChooser(shareIntent, "Compartilhar Conexão AndServer"))
+            activity.startActivity(Intent.createChooser(shareIntent, "Compartilhar Servidor"))
         }
         btnRow.addView(shareBtn, LinearLayout.LayoutParams(0, UiTheme.dp(activity, 44), 1.2f))
 
@@ -608,6 +866,6 @@ class DashboardView(private val activity: Activity) {
     private fun copyToClipboard(label: String, text: String) {
         val clip = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clip.setPrimaryClip(ClipData.newPlainText(label, text))
-        Toast.makeText(activity, "$label copiado para a área de transferência!", Toast.LENGTH_SHORT).show()
+        Toast.makeText(activity, "$label copiado!", Toast.LENGTH_SHORT).show()
     }
 }

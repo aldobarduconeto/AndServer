@@ -32,7 +32,11 @@ object WebDavHandler {
             return
         }
 
-        val prefix = if (rawPath.startsWith("/drive")) "/drive" else "/webdav"
+        val prefix = when {
+            rawPath.startsWith("/drive") -> "/drive"
+            rawPath.startsWith("/webdav") -> "/webdav"
+            else -> ""
+        }
         val sb = StringBuilder()
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n")
 

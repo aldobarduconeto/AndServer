@@ -164,18 +164,28 @@ flowchart TD
 
 ---
 
-## 🧭 Perfis de Servidor Operacionais
+## 🧭 Arquitetura Multi-Servidor & 14 Tipos de Servidores Operacionais
 
-O AndServer disponibiliza **6 modos de operação pré-configurados** que ajustam rotas, cabeçalhos e permissões:
+O AndServer suporta a **execução simultânea de múltiplos servidores independentes no mesmo dispositivo**, cada um configurado com **porta exclusiva, protocolo próprio (HTTPS, HTTP/CONNECT ou FTP TCP), pasta isolada (ou compartilhada), partição de armazenamento (Memória Interna ou Cartão SD), escopo de rede (LAN ou Internet) e senha individual**.
 
-| Perfil | Identificador | Ícone | Rota Padrão na Raiz (`/`) | Casos de Uso Recomendados |
-| :--- | :--- | :---: | :--- | :--- |
-| **Drive na Rede Local** | `drive` | 💾 | Explorador de Arquivos WebDAV | Mapeamento do celular como disco local no Windows Explorer, Mac Finder ou Linux. |
-| **Servidor de Streaming & Mídia** | `streaming`| 🎬 | Player de Vídeo e Áudio | Transmissão de filmes, séries e músicas para Smart TVs, VLC Media Player e Kodi. |
-| **Site Web Hospedado** | `site` | 🚀 | `index.html` do `/hosted/www` | Hospedagem de sites estáticos, landing pages, documentações e SPAs com rotas virtuais. |
-| **Central Web & Arquivos** | `web` | 🌐 | Painel Administrativo Completo | Gerenciador de arquivos completo no navegador com Drag & Drop e telemetria ao vivo. |
-| **Servidor de Arquivos Simples**| `files` | 📁 | Índice Direto de Diretórios | Compartilhamento rápido e direto de pastas sem scripts pesados no navegador. |
-| **Servidor de API Rest** | `api` | ⚡ | Resposta JSON da API (`/api/status`)| Integrações M2M (Machine-to-Machine), IoT, automações via Python, cURL ou Node.js. |
+Estão disponíveis **14 tipos de servidores especializados**:
+
+| Perfil / Tipo | ID | Ícone | Protocolo / Porta Padrão | Funcionalidade Principal |
+| :--- | :--- | :---: | :---: | :--- |
+| **Central Web & Arquivos** | `web` | 🌐 | HTTPS `:8443` | Painel administrativo completo com Drag & Drop, player multimídia, links expiráveis e logs ao vivo. |
+| **Drive na Rede Local** | `drive` | 💾 | HTTPS / WebDAV `:8444` | Mapeamento como unidade de disco local (WebDAV RFC 4918) no Windows Explorer, Mac Finder ou Linux. |
+| **Servidor FTP Nativo** | `ftp` | 📡 | FTP / TCP `:2121` | Servidor FTP RFC 959 puro com modo passivo (`PASV`/`EPSV`), retomada `REST`, `MLSD` e compatibilidade com FileZilla/Explorer. |
+| **Streaming & Mídia** | `streaming` | 🎬 | HTTPS / M3U `:8445` | Transmissão de filmes e músicas via HTTP Range (206) e playlist `#EXTM3U` para Smart TVs, VLC e Kodi. |
+| **Galeria de Fotos & Álbuns** | `gallery` | 🖼️ | HTTPS `:8446` | Portfólio visual responsivo com álbuns por pasta, busca instantânea, slideshow Lightbox e upload de fotos. |
+| **Site Web Hospedado** | `site` | 🚀 | HTTPS `:8447` | Hospedagem de sites HTML5/CSS3/JS estáticos e SPAs (React/Vue/Vite) na pasta `www` com fallback de rotas. |
+| **Índice Direto de Arquivos** | `files` | 📁 | HTTPS `:8448` | Listagem ultraleve de diretórios com busca rápida, download ZIP e upload direto. |
+| **Caixa de Coleta (Dropzone)** | `dropzone` | 📥 | HTTPS `:8449` | Portal *Write-Only* (recebimento cego): convidados enviam arquivos sem visualizar, sobrescrever ou apagar envios existentes. |
+| **Clipboard, Pastebin & Notas** | `clipboard` | 📋 | HTTPS / WSS `:8450` | Compartilhamento instantâneo de textos, códigos e links entre PC e celular com sincronização em tempo real e rota `/raw/{id}`. |
+| **Servidor de Chat LAN/WAN** | `chat` | 💬 | HTTPS / WSS `:8451` | Sala de bate-papo criptografada em tempo real via WebSocket com envio de mensagens e anexos na rede. |
+| **Servidor de API REST** | `api` | ⚡ | HTTPS / JSON `:8452` | Console interativo e endpoints JSON (`/api/status`, `/api/system`, `/api/files`, `/api/telemetry`) para automações. |
+| **Inspetor de Webhooks & Mock** | `webhook` | 🪝 | HTTPS / REST `:9000` | Captura ao vivo de requisições HTTP (`/hook/*`) com inspeção de headers/body e simulador de rotas Mock REST customizadas. |
+| **Servidor Proxy HTTP/CONNECT** | `proxy` | 🔀 | HTTP / CONNECT `:8888` | Gateway Proxy HTTP e túnel HTTPS (`CONNECT`) com geração automática de script PAC (`/proxy.pac`). |
+| **Monitor IoT & Prometheus** | `monitor` | 📊 | HTTPS / Metrics `:9090` | Painel de telemetria de hardware (RAM, Bateria, Temperatura, Disco, CPU) e exportador OpenMetrics (`/metrics`). |
 
 ---
 

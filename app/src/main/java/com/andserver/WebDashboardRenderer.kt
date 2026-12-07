@@ -342,6 +342,13 @@ object WebDashboardRenderer {
                                     <option value="web">Central Web Completa &amp; Arquivos</option>
                                     <option value="files">Servidor de Arquivos</option>
                                     <option value="api">Servidor de API JSON</option>
+                                    <option value="gallery">Galeria de Fotos &amp; Albuns</option>
+                                    <option value="dropzone">Caixa de Coleta (Dropzone)</option>
+                                    <option value="clipboard">Clipboard &amp; Pastebin</option>
+                                    <option value="chat">Chat em Tempo Real</option>
+                                    <option value="webhook">Inspetor de Webhooks &amp; Mock</option>
+                                    <option value="proxy">Servidor Proxy HTTP</option>
+                                    <option value="monitor">Monitor de Telemetria &amp; Prometheus</option>
                                 </select>
                             </div>
                             <div class="field">
@@ -890,7 +897,8 @@ object WebDashboardRenderer {
             };
 
             function connectLive(){
-                let ws=new WebSocket("wss://"+location.host+"/ws?token=$webSocketToken");
+                let wsProto = location.protocol === "https:" ? "wss://" : "ws://";
+                let ws=new WebSocket(wsProto+location.host+"/ws?token=$webSocketToken");
                 ws.onopen=()=>document.querySelector("#wsStatus").textContent="â— ConexÃ£o WSS ativa com o servidor";
                 ws.onmessage=e=>{
                     try{
